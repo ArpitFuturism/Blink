@@ -14,7 +14,6 @@ import com.blink.randomcall.engagement.EngagementSnapshot
 import com.blink.randomcall.engagement.EngagementStore
 import com.blink.randomcall.engagement.GiftType
 import com.blink.randomcall.engagement.QuestId
-import com.blink.randomcall.engagement.SoftLanguage
 import com.blink.randomcall.face.FacePresenceMonitor
 import com.blink.randomcall.location.DeviceLocation
 import com.blink.randomcall.location.DeviceLocationProvider
@@ -79,7 +78,6 @@ data class CallUiState(
     val balances: SubscriptionBalances = SubscriptionBalances(),
     val engagement: EngagementSnapshot = EngagementSnapshot(),
     val presence: PresenceInfo = PresenceInfo(0, 0, 0),
-    val language: SoftLanguage = SoftLanguage.Any,
     val showPreviewBlur: Boolean = false,
     val incomingGift: String? = null,
     val pendingFriendFrom: String? = null,
@@ -104,10 +102,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         CallUiState(
             ageVerified = ageStore.isAdultVerified(),
-            engagement = engagement.current(),
-            language = SoftLanguage.entries.firstOrNull {
-                it.wireValue == engagement.current().lastLanguage
-            } ?: SoftLanguage.Any
+            engagement = engagement.current()
         )
     )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
@@ -118,7 +113,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private var mediaStarted = false
     private var selectedGender: UserGender? = null
     private var selectedInterest: InterestPreference = InterestPreference.Anyone
-    private var selectedLanguage: SoftLanguage = SoftLanguage.Any
     private var selectedLocation: DeviceLocation? = null
     private var preferenceCreditConsumed = false
     private var hideCreditConsumed = false
@@ -377,7 +371,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun startMatching(
         gender: UserGender,
         interest: InterestPreference,
-        language: SoftLanguage = selectedLanguage,
         serverUrl: String = BuildConfig.SIGNALING_URL
     ) {
         viewModelScope.launch {
@@ -396,17 +389,15 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
             selectedGender = gender
             selectedInterest = interest
-            selectedLanguage = language
             preferenceCreditConsumed = false
             hideCreditConsumed = false
-            engagement.rememberPreferences(gender.wireValue, interest.wireValue, language.wireValue)
+            engagement.rememberPreferences(gender.wireValue, interest.wireValue)
 
             _uiState.update {
                 it.copy(
                     phase = CallPhase.Connecting,
                     statusMessage = "Getting your location…",
                     myGender = gender,
-                    language = language,
                     peerUserId = null,
                     peerGender = null,
                     peerCountry = null,
@@ -444,18 +435,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 client.setProfile(
                     gender = gender,
                     interest = interest,
-                    language = language,
                     location = selectedLocation,
                     boost = engagement.isBoostActive()
                 )
                 client.connect()
             }
         }
-    }
-
-    fun setLanguage(language: SoftLanguage) {
-        selectedLanguage = language
-        _uiState.update { it.copy(language = language) }
     }
 
     fun activateBoost() {
@@ -546,7 +531,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 micOn = it.micOn,
                 camOn = true,
                 myGender = selectedGender,
-                language = selectedLanguage,
                 balances = subscriptions.balances.value,
                 engagement = engagement.current(),
                 presence = it.presence,
@@ -581,7 +565,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             signaling?.setProfile(
                 gender = gender,
                 interest = selectedInterest,
-                language = selectedLanguage,
                 location = selectedLocation,
                 boost = engagement.isBoostActive()
             )
@@ -619,7 +602,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 micOn = it.micOn,
                 camOn = true,
                 myGender = selectedGender,
-                language = selectedLanguage,
                 balances = subscriptions.balances.value,
                 engagement = engagement.current(),
                 presence = it.presence,

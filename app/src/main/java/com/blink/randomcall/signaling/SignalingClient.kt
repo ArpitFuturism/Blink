@@ -2,7 +2,6 @@ package com.blink.randomcall.signaling
 
 import android.util.Log
 import com.blink.randomcall.engagement.GiftType
-import com.blink.randomcall.engagement.SoftLanguage
 import com.blink.randomcall.location.DeviceLocation
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
@@ -17,7 +16,6 @@ data class PeerProfile(
     val userId: String?,
     val gender: UserGender?,
     val country: String?,
-    val language: String? = null,
     val rating: Int = 0
 )
 
@@ -60,7 +58,6 @@ class SignalingClient(
     private var friendIds: Set<String> = emptySet()
     private var gender: UserGender? = null
     private var interest: InterestPreference = InterestPreference.Anyone
-    private var language: SoftLanguage = SoftLanguage.Any
     private var location: DeviceLocation? = null
     private var boost: Boolean = false
 
@@ -79,13 +76,11 @@ class SignalingClient(
     fun setProfile(
         gender: UserGender,
         interest: InterestPreference,
-        language: SoftLanguage,
         location: DeviceLocation?,
         boost: Boolean
     ) {
         this.gender = gender
         this.interest = interest
-        this.language = language
         this.location = location
         this.boost = boost
     }
@@ -268,7 +263,6 @@ class SignalingClient(
             .put("ageVerified", ageVerified)
             .put("gender", gender?.wireValue)
             .put("interestedIn", interest.wireValue)
-            .put("language", language.wireValue)
             .put("country", location?.country)
             .put("boost", boost)
     }
@@ -277,7 +271,6 @@ class SignalingClient(
         userId = optString("userId").ifBlank { null },
         gender = UserGender.fromWire(optString("gender").ifBlank { null }),
         country = optString("country").ifBlank { null },
-        language = optString("language").ifBlank { null },
         rating = optInt("rating", 0)
     )
 

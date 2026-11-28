@@ -232,15 +232,11 @@ function normalizeProfile(payload) {
     typeof data.interestedIn === "string" && data.interestedIn.trim()
       ? data.interestedIn.trim().toLowerCase()
       : "any";
-  const language =
-    typeof data.language === "string" && data.language.trim()
-      ? data.language.trim().toLowerCase()
-      : "any";
   const userId =
     typeof data.userId === "string" && data.userId.trim() ? data.userId.trim() : null;
   const ageVerified = Boolean(data.ageVerified);
   const boost = Boolean(data.boost);
-  return { gender, country, interestedIn, language, userId, ageVerified, boost };
+  return { gender, country, interestedIn, userId, ageVerified, boost };
 }
 
 function publicProfile(socketId) {
@@ -249,21 +245,16 @@ function publicProfile(socketId) {
     userId: profile.userId || null,
     gender: profile.gender || null,
     country: profile.country || null,
-    language: profile.language || "any",
     rating: ratings.get(profile.userId) || 0,
   };
 }
 
 function preferencesCompatible(aId, bId) {
-  const a = profiles.get(aId) || { gender: null, interestedIn: "any", language: "any" };
-  const b = profiles.get(bId) || { gender: null, interestedIn: "any", language: "any" };
+  const a = profiles.get(aId) || { gender: null, interestedIn: "any" };
+  const b = profiles.get(bId) || { gender: null, interestedIn: "any" };
   const aOk = (a.interestedIn || "any") === "any" || a.interestedIn === b.gender;
   const bOk = (b.interestedIn || "any") === "any" || b.interestedIn === a.gender;
-  const langOk =
-    (a.language || "any") === "any" ||
-    (b.language || "any") === "any" ||
-    a.language === b.language;
-  return aOk && bOk && langOk;
+  return aOk && bOk;
 }
 
 function leaveRoom(socketId) {

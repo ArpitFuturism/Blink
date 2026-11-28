@@ -125,15 +125,13 @@ private fun BlinkApp(viewModel: CallViewModel) {
                 balances = state.balances,
                 engagement = state.engagement,
                 presence = state.presence,
-                language = state.language,
-                onLanguageChange = viewModel::setLanguage,
                 onPurchase = viewModel::purchase,
                 onBuyCoins = viewModel::buyCoins,
                 onBoost = viewModel::activateBoost,
                 onSeasonPass = viewModel::buySeasonPass,
                 onClaimQuest = viewModel::claimQuest,
-                onStart = { gender, interest, language ->
-                    viewModel.startMatching(gender, interest, language)
+                onStart = { gender, interest ->
+                    viewModel.startMatching(gender, interest)
                 }
             )
         }
@@ -151,7 +149,7 @@ private fun BlinkApp(viewModel: CallViewModel) {
                     if (g != null) {
                         val interest = InterestPreference.fromWire(state.engagement.lastInterest)
                         viewModel.finishPostCall()
-                        viewModel.startMatching(g, interest, state.language)
+                        viewModel.startMatching(g, interest)
                     } else {
                         viewModel.finishPostCall()
                     }

@@ -28,14 +28,6 @@ enum class GiftType(val label: String, val emoji: String, val coinCost: Int) {
     Crown("Crown", "👑", 60)
 }
 
-enum class SoftLanguage(val label: String, val wireValue: String) {
-    Any("Any language", "any"),
-    English("English", "en"),
-    Hindi("Hindi", "hi"),
-    Spanish("Spanish", "es"),
-    Arabic("Arabic", "ar")
-}
-
 data class EngagementSnapshot(
     val coins: Int = 100,
     val streakDays: Int = 0,
@@ -60,7 +52,6 @@ data class EngagementSnapshot(
     val pendingFriendRequests: Set<String> = emptySet(),
     val lastGender: String? = null,
     val lastInterest: String? = null,
-    val lastLanguage: String = SoftLanguage.Any.wireValue,
     val almostMatchedHint: String? = null
 ) {
     val xpForNextLevel: Int get() = level * 100

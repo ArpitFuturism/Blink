@@ -22,11 +22,10 @@ class EngagementStore(context: Context) {
 
     fun current(): EngagementSnapshot = _snapshot.value
 
-    fun rememberPreferences(gender: String?, interest: String?, language: String) {
+    fun rememberPreferences(gender: String?, interest: String?) {
         prefs.edit()
             .putString(KEY_LAST_GENDER, gender)
             .putString(KEY_LAST_INTEREST, interest)
-            .putString(KEY_LAST_LANGUAGE, language)
             .apply()
         publish()
     }
@@ -266,8 +265,6 @@ class EngagementStore(context: Context) {
             pendingFriendRequests = pendingFriends(),
             lastGender = prefs.getString(KEY_LAST_GENDER, null),
             lastInterest = prefs.getString(KEY_LAST_INTEREST, null),
-            lastLanguage = prefs.getString(KEY_LAST_LANGUAGE, SoftLanguage.Any.wireValue)
-                ?: SoftLanguage.Any.wireValue,
             almostMatchedHint = prefs.getString(KEY_ALMOST, null)
         )
     }
@@ -334,7 +331,6 @@ class EngagementStore(context: Context) {
         private const val KEY_LAST_OPEN_DAY = "last_open_day"
         private const val KEY_LAST_GENDER = "last_gender"
         private const val KEY_LAST_INTEREST = "last_interest"
-        private const val KEY_LAST_LANGUAGE = "last_language"
         private const val KEY_ALMOST = "almost_hint"
     }
 }

@@ -61,7 +61,6 @@ import com.blink.randomcall.billing.SubscriptionPack
 import com.blink.randomcall.engagement.CoinPrices
 import com.blink.randomcall.engagement.EngagementSnapshot
 import com.blink.randomcall.engagement.QuestId
-import com.blink.randomcall.engagement.SoftLanguage
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
 import com.blink.randomcall.signaling.PresenceInfo
@@ -80,14 +79,12 @@ fun HomeScreen(
     balances: SubscriptionBalances,
     engagement: EngagementSnapshot,
     presence: PresenceInfo,
-    language: SoftLanguage,
-    onLanguageChange: (SoftLanguage) -> Unit,
     onPurchase: (SubscriptionPack) -> Unit,
     onBuyCoins: (small: Boolean) -> Unit,
     onBoost: () -> Unit,
     onSeasonPass: () -> Unit,
     onClaimQuest: (QuestId) -> Unit,
-    onStart: (gender: UserGender, interest: InterestPreference, language: SoftLanguage) -> Unit
+    onStart: (gender: UserGender, interest: InterestPreference) -> Unit
 ) {
     var selectedGender by rememberSaveable {
         mutableStateOf(engagement.lastGender)
@@ -97,7 +94,6 @@ fun HomeScreen(
     }
     var pendingPack by rememberSaveable { mutableStateOf<String?>(null) }
     var interestExpanded by rememberSaveable { mutableStateOf(false) }
-    var languageExpanded by rememberSaveable { mutableStateOf(false) }
     var showPacksSheet by rememberSaveable { mutableStateOf(false) }
     var showMapSheet by rememberSaveable { mutableStateOf(false) }
     var showQuestSheet by rememberSaveable { mutableStateOf(false) }
@@ -264,31 +260,11 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("Language", style = BlinkTypography.bodyMedium, color = Mist)
-            Spacer(modifier = Modifier.height(8.dp))
-            DropdownField(
-                label = language.label,
-                expanded = languageExpanded,
-                onExpand = { languageExpanded = true },
-                onDismiss = { languageExpanded = false }
-            ) {
-                SoftLanguage.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label, color = Fog) },
-                        onClick = {
-                            onLanguageChange(option)
-                            languageExpanded = false
-                        }
-                    )
-                }
-            }
-
             Spacer(modifier = Modifier.height(22.dp))
             Button(
                 onClick = {
                     val g = gender ?: return@Button
-                    onStart(g, interest, language)
+                    onStart(g, interest)
                 },
                 enabled = gender != null,
                 modifier = Modifier.fillMaxWidth().height(56.dp),
