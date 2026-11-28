@@ -20,8 +20,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Emulator → host machine. Physical device: use your LAN IP, e.g. http://192.168.1.10:3000
-        buildConfigField("String", "SIGNALING_URL", "\"http://10.0.2.2:3000\"")
+        // Render-hosted signaling (local: http://10.0.2.2:3000 for emulator)
+        buildConfigField("String", "SIGNALING_URL", "\"https://blink-signaling-c7ph.onrender.com\"")
     }
 
     buildTypes {
@@ -62,6 +62,7 @@ dependencies {
     }
     implementation(libs.okhttp)
     implementation(libs.accompanist.permissions)
+    implementation(libs.play.services.location)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

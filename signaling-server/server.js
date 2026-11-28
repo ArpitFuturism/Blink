@@ -29,6 +29,33 @@ const waitingQueue = [];
 const rooms = new Map();
 /** @type {Map<string, string>} */
 const socketToRoom = new Map();
+/** @type {Map<string, { gender: string|null, location: { lat: number, lng: number }|null }>} */
+const profiles = new Map();
+
+function normalizeProfile(payload) {
+  const data = payload && typeof payload === "object" ? payload : {};
+  const gender =
+    typeof data.gender === "string" && data.gender.trim()
+      ? data.gender.trim().toLowerCase()
+      : null;
+  let location = null;
+  if (data.location && typeof data.location === "object") {
+    const lat = Number(data.location.lat);
+    const lng = Number(data.location.lng);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      location = { lat, lng };
+    }
+  }
+  return { gender, location };
+}
+
+function publicProfile(socketId) {
+  const profile = profiles.get(socketId) || { gender: null, location: null };
+  return {
+    gender: profile.gender,
+    location: profile.location,
+  };
+}
 
 function leaveRoom(socketId) {
   const roomId = socketToRoom.get(socketId);
@@ -65,10 +92,23 @@ function tryMatch(socket) {
     socketToRoom.set(socket.id, roomId);
     socketToRoom.set(peerId, roomId);
 
-    // First in pair creates the offer
-    peerSocket.emit("matched", { roomId, isOfferer: true, peerId: socket.id });
-    socket.emit("matched", { roomId, isOfferer: false, peerId });
-    console.log(`Matched ${peerId} <-> ${socket.id} in ${roomId}`);
+    peerSocket.emit("matched", {
+      roomId,
+      isOfferer: true,
+      peerId: socket.id,
+      peer: publicProfile(socket.id),
+    });
+    socket.emit("matched", {
+      roomId,
+      isOfferer: false,
+      peerId,
+      peer: publicProfile(peerId),
+    });
+    console.log(
+      `Matched ${peerId} <-> ${socket.id} in ${roomId}`,
+      profiles.get(peerId),
+      profiles.get(socket.id)
+    );
     return;
   }
 
@@ -80,9 +120,13 @@ function tryMatch(socket) {
 io.on("connection", (socket) => {
   console.log(`Connected: ${socket.id}`);
 
-  socket.on("find-match", () => tryMatch(socket));
+  socket.on("find-match", (payload) => {
+    profiles.set(socket.id, normalizeProfile(payload));
+    tryMatch(socket);
+  });
 
-  socket.on("next", () => {
+  socket.on("next", (payload) => {
+    profiles.set(socket.id, normalizeProfile(payload));
     leaveRoom(socket.id);
     tryMatch(socket);
   });
@@ -120,6 +164,7 @@ io.on("connection", (socket) => {
     console.log(`Disconnected: ${socket.id}`);
     leaveRoom(socket.id);
     removeFromQueue(socket.id);
+    profiles.delete(socket.id);
   });
 });
 

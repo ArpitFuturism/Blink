@@ -142,12 +142,24 @@ fun CallScreen(
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (state.phase == CallPhase.InCall) {
+            if (state.phase == CallPhase.InCall || state.phase == CallPhase.ConnectingPeer) {
                 Text(
                     text = state.statusMessage,
                     style = BlinkTypography.bodyMedium,
                     color = Mist
                 )
+                val peerBits = buildList {
+                    state.peerGender?.label?.let { add(it) }
+                    state.peerLocationLabel?.let { add(it) }
+                }
+                if (peerBits.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = peerBits.joinToString(" · "),
+                        style = BlinkTypography.bodyMedium,
+                        color = Signal
+                    )
+                }
                 Spacer(modifier = Modifier.height(16.dp))
             }
 

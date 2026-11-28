@@ -4,6 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.blink.randomcall.BuildConfig
+import com.blink.randomcall.location.DeviceLocation
+import com.blink.randomcall.location.DeviceLocationProvider
+import com.blink.randomcall.model.UserGender
+import com.blink.randomcall.signaling.PeerProfile
 import com.blink.randomcall.signaling.SignalingClient
 import com.blink.randomcall.webrtc.WebRtcClient
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +17,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.webrtc.PeerConnection
 import org.webrtc.SurfaceViewRenderer
+import java.util.Locale
 
 enum class CallPhase {
     Idle,
@@ -30,6 +35,9 @@ data class CallUiState(
     val micOn: Boolean = true,
     val camOn: Boolean = true,
     val remoteConnected: Boolean = false,
+    val myGender: UserGender? = null,
+    val peerGender: UserGender? = null,
+    val peerLocationLabel: String? = null,
     val error: String? = null
 )
 
@@ -38,11 +46,14 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(CallUiState())
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
 
+    private val locationProvider = DeviceLocationProvider(application)
     private var signaling: SignalingClient? = null
     private var webRtc: WebRtcClient? = null
     private var isOfferer = false
     private var mediaStarted = false
     private var renderersReady = false
+    private var selectedGender: UserGender? = null
+    private var selectedLocation: DeviceLocation? = null
 
     private val signalingListener = object : SignalingClient.Listener {
         override fun onConnected() {
@@ -70,13 +81,20 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        override fun onMatched(roomId: String, isOfferer: Boolean, peerId: String) {
+        override fun onMatched(
+            roomId: String,
+            isOfferer: Boolean,
+            peerId: String,
+            peer: PeerProfile?
+        ) {
             this@CallViewModel.isOfferer = isOfferer
             _uiState.update {
                 it.copy(
                     phase = CallPhase.ConnectingPeer,
                     statusMessage = "Match found — connecting…",
-                    remoteConnected = false
+                    remoteConnected = false,
+                    peerGender = peer?.gender,
+                    peerLocationLabel = peer.formatLocation()
                 )
             }
             ensurePeerConnection()
@@ -104,7 +122,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     phase = CallPhase.PeerLeft,
                     statusMessage = "They left. Finding someone new…",
-                    remoteConnected = false
+                    remoteConnected = false,
+                    peerGender = null,
+                    peerLocationLabel = null
                 )
             }
             signaling?.findMatch()
@@ -183,20 +203,46 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startMatching(serverUrl: String = BuildConfig.SIGNALING_URL) {
+    fun startMatching(
+        gender: UserGender,
+        serverUrl: String = BuildConfig.SIGNALING_URL
+    ) {
         viewModelScope.launch {
+            selectedGender = gender
             _uiState.update {
                 it.copy(
                     phase = CallPhase.Connecting,
-                    statusMessage = "Connecting to Blink…",
+                    statusMessage = "Getting your location…",
+                    myGender = gender,
+                    peerGender = null,
+                    peerLocationLabel = null,
                     error = null
                 )
+            }
+
+            selectedLocation = locationProvider.currentLocation()
+            if (selectedLocation == null) {
+                _uiState.update {
+                    it.copy(
+                        phase = CallPhase.Error,
+                        statusMessage = "Couldn't get your location. Enable GPS and try again.",
+                        error = "Location unavailable"
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(statusMessage = "Connecting to Blink…")
             }
             if (webRtc == null) {
                 webRtc = WebRtcClient(getApplication(), webRtcListener)
             }
             signaling?.disconnect()
-            signaling = SignalingClient(serverUrl, signalingListener).also { it.connect() }
+            signaling = SignalingClient(serverUrl, signalingListener).also { client ->
+                client.setProfile(gender, selectedLocation)
+                client.connect()
+            }
         }
     }
 
@@ -206,7 +252,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 phase = CallPhase.Searching,
                 statusMessage = "Skipping… finding someone new",
-                remoteConnected = false
+                remoteConnected = false,
+                peerGender = null,
+                peerLocationLabel = null
             )
         }
         signaling?.next()
@@ -222,7 +270,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 phase = CallPhase.Idle,
                 statusMessage = "Meet someone new in a blink.",
                 micOn = it.micOn,
-                camOn = it.camOn
+                camOn = it.camOn,
+                myGender = selectedGender
             )
         }
     }
@@ -243,6 +292,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun ensurePeerConnection() {
         webRtc?.createPeerConnection()
+    }
+
+    private fun PeerProfile?.formatLocation(): String? {
+        val lat = this?.latitude ?: return null
+        val lng = this?.longitude ?: return null
+        return String.format(Locale.US, "%.4f, %.4f", lat, lng)
     }
 
     override fun onCleared() {

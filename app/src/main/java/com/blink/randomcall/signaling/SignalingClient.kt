@@ -1,10 +1,18 @@
 package com.blink.randomcall.signaling
 
 import android.util.Log
+import com.blink.randomcall.location.DeviceLocation
+import com.blink.randomcall.model.UserGender
 import io.socket.client.IO
 import io.socket.client.Socket
 import org.json.JSONObject
 import java.net.URISyntaxException
+
+data class PeerProfile(
+    val gender: UserGender?,
+    val latitude: Double?,
+    val longitude: Double?
+)
 
 class SignalingClient(
     private val serverUrl: String,
@@ -14,7 +22,7 @@ class SignalingClient(
         fun onConnected()
         fun onDisconnected()
         fun onWaiting()
-        fun onMatched(roomId: String, isOfferer: Boolean, peerId: String)
+        fun onMatched(roomId: String, isOfferer: Boolean, peerId: String, peer: PeerProfile?)
         fun onOffer(sdp: String)
         fun onAnswer(sdp: String)
         fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int)
@@ -23,6 +31,13 @@ class SignalingClient(
     }
 
     private var socket: Socket? = null
+    private var gender: UserGender? = null
+    private var location: DeviceLocation? = null
+
+    fun setProfile(gender: UserGender, location: DeviceLocation?) {
+        this.gender = gender
+        this.location = location
+    }
 
     fun connect() {
         if (socket?.connected() == true) return
@@ -51,10 +66,12 @@ class SignalingClient(
                 }
                 on("matched") { args ->
                     val data = args.firstOrNull() as? JSONObject ?: return@on
+                    val peerJson = data.optJSONObject("peer")
                     listener.onMatched(
                         roomId = data.getString("roomId"),
                         isOfferer = data.getBoolean("isOfferer"),
-                        peerId = data.getString("peerId")
+                        peerId = data.getString("peerId"),
+                        peer = peerJson?.toPeerProfile()
                     )
                 }
                 on("offer") { args ->
@@ -84,11 +101,11 @@ class SignalingClient(
     }
 
     fun findMatch() {
-        socket?.emit("find-match")
+        socket?.emit("find-match", profilePayload())
     }
 
     fun next() {
-        socket?.emit("next")
+        socket?.emit("next", profilePayload())
     }
 
     fun leave() {
@@ -115,6 +132,30 @@ class SignalingClient(
         socket?.off()
         socket?.disconnect()
         socket = null
+    }
+
+    private fun profilePayload(): JSONObject {
+        val payload = JSONObject()
+            .put("gender", gender?.wireValue)
+        val loc = location
+        if (loc != null) {
+            payload.put(
+                "location",
+                JSONObject()
+                    .put("lat", loc.latitude)
+                    .put("lng", loc.longitude)
+            )
+        }
+        return payload
+    }
+
+    private fun JSONObject.toPeerProfile(): PeerProfile {
+        val location = optJSONObject("location")
+        return PeerProfile(
+            gender = UserGender.fromWire(optString("gender").ifBlank { null }),
+            latitude = if (location == null || location.isNull("lat")) null else location.getDouble("lat"),
+            longitude = if (location == null || location.isNull("lng")) null else location.getDouble("lng")
+        )
     }
 
     companion object {

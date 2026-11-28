@@ -61,7 +61,9 @@ private fun BlinkApp(viewModel: CallViewModel) {
     val permissions = rememberMultiplePermissionsState(
         listOf(
             Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
         )
     )
 
@@ -72,7 +74,7 @@ private fun BlinkApp(viewModel: CallViewModel) {
             )
         }
         state.phase == CallPhase.Idle -> {
-            HomeScreen(onStart = { viewModel.startMatching() })
+            HomeScreen(onStart = { gender -> viewModel.startMatching(gender) })
         }
         else -> {
             CallScreen(
@@ -110,7 +112,7 @@ private fun PermissionGate(onRequest: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Camera and microphone access are needed for video calls.",
+                text = "Camera, microphone, and location access are needed for video calls.",
                 style = BlinkTypography.bodyLarge,
                 color = Mist,
                 textAlign = TextAlign.Center
@@ -127,7 +129,7 @@ private fun PermissionGate(onRequest: () -> Unit) {
                     contentColor = Ink
                 )
             ) {
-                Text("Allow camera & mic", style = BlinkTypography.labelLarge)
+                Text("Allow camera, mic & location", style = BlinkTypography.labelLarge)
             }
         }
     }

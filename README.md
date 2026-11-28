@@ -24,18 +24,16 @@ Server listens on `http://0.0.0.0:3000`.
 
 ### 2. Point the app at the server
 
-Default URL in `app/build.gradle.kts`:
+Default `SIGNALING_URL` in `app/build.gradle.kts` is the Render deployment:
+
+`https://blink-signaling-c7ph.onrender.com`
+
+For local testing instead:
 
 | Device | `SIGNALING_URL` |
 |--------|-----------------|
-| Android emulator | `http://10.0.2.2:3000` (default) |
+| Android emulator | `http://10.0.2.2:3000` |
 | Physical phone | `http://YOUR_LAN_IP:3000` |
-
-Example for a phone on Wi‑Fi:
-
-```kotlin
-buildConfigField("String", "SIGNALING_URL", "\"http://192.168.1.42:3000\"")
-```
 
 ### 3. Run the Android app
 
