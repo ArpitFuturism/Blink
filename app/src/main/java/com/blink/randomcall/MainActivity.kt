@@ -1,0 +1,134 @@
+package com.blink.randomcall
+
+import android.Manifest
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.blink.randomcall.ui.screens.CallScreen
+import com.blink.randomcall.ui.screens.HomeScreen
+import com.blink.randomcall.ui.theme.BlinkTheme
+import com.blink.randomcall.ui.theme.BlinkTypography
+import com.blink.randomcall.ui.theme.Fog
+import com.blink.randomcall.ui.theme.Ink
+import com.blink.randomcall.ui.theme.Mist
+import com.blink.randomcall.ui.theme.Signal
+import com.blink.randomcall.viewmodel.CallPhase
+import com.blink.randomcall.viewmodel.CallViewModel
+import com.google.accompanist.permissions.ExperimentalPermissionsApi
+import com.google.accompanist.permissions.rememberMultiplePermissionsState
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: CallViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            BlinkTheme {
+                BlinkApp(viewModel = viewModel)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalPermissionsApi::class)
+@Composable
+private fun BlinkApp(viewModel: CallViewModel) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val permissions = rememberMultiplePermissionsState(
+        listOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
+    )
+
+    when {
+        !permissions.allPermissionsGranted -> {
+            PermissionGate(
+                onRequest = { permissions.launchMultiplePermissionRequest() }
+            )
+        }
+        state.phase == CallPhase.Idle -> {
+            HomeScreen(onStart = { viewModel.startMatching() })
+        }
+        else -> {
+            CallScreen(
+                state = state,
+                onRenderersReady = { local, remote ->
+                    viewModel.bindRenderers(local, remote)
+                },
+                onToggleMic = viewModel::toggleMic,
+                onToggleCam = viewModel::toggleCamera,
+                onSwitchCamera = viewModel::switchCamera,
+                onNext = viewModel::nextPartner,
+                onEnd = viewModel::endCall
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionGate(onRequest: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .padding(28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "BLINK",
+                style = BlinkTypography.displayLarge,
+                color = Fog
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Camera and microphone access are needed for video calls.",
+                style = BlinkTypography.bodyLarge,
+                color = Mist,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(28.dp))
+            Button(
+                onClick = onRequest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Signal,
+                    contentColor = Ink
+                )
+            ) {
+                Text("Allow camera & mic", style = BlinkTypography.labelLarge)
+            }
+        }
+    }
+}

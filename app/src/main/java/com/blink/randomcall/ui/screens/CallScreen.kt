@@ -1,0 +1,313 @@
+package com.blink.randomcall.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import com.blink.randomcall.ui.components.VideoSurface
+import com.blink.randomcall.ui.theme.BlinkTypography
+import com.blink.randomcall.ui.theme.Ember
+import com.blink.randomcall.ui.theme.Fog
+import com.blink.randomcall.ui.theme.Glass
+import com.blink.randomcall.ui.theme.GlassBorder
+import com.blink.randomcall.ui.theme.Ink
+import com.blink.randomcall.ui.theme.Mist
+import com.blink.randomcall.ui.theme.Signal
+import com.blink.randomcall.viewmodel.CallPhase
+import com.blink.randomcall.viewmodel.CallUiState
+import org.webrtc.SurfaceViewRenderer
+
+@Composable
+fun CallScreen(
+    state: CallUiState,
+    onRenderersReady: (local: SurfaceViewRenderer, remote: SurfaceViewRenderer) -> Unit,
+    onToggleMic: () -> Unit,
+    onToggleCam: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onNext: () -> Unit,
+    onEnd: () -> Unit
+) {
+    var localReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+    var remoteReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+
+    fun maybeNotify() {
+        val local = localReady
+        val remote = remoteReady
+        if (local != null && remote != null) {
+            onRenderersReady(local, remote)
+        }
+    }
+
+    val searching = state.phase == CallPhase.Searching ||
+        state.phase == CallPhase.Connecting ||
+        state.phase == CallPhase.ConnectingPeer ||
+        state.phase == CallPhase.PeerLeft
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Ink)
+    ) {
+        VideoSurface(
+            modifier = Modifier.fillMaxSize(),
+            onReady = {
+                remoteReady = it
+                maybeNotify()
+            }
+        )
+
+        AnimatedVisibility(
+            visible = searching || !state.remoteConnected,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            SearchingOverlay(message = state.statusMessage)
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(16.dp)
+                .width(120.dp)
+                .height(160.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+                .background(Color.Black)
+        ) {
+            VideoSurface(
+                modifier = Modifier.fillMaxSize(),
+                onReady = {
+                    localReady = it
+                    maybeNotify()
+                }
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color(0xEE0A1210))
+                    )
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (state.phase == CallPhase.InCall) {
+                Text(
+                    text = state.statusMessage,
+                    style = BlinkTypography.bodyMedium,
+                    color = Mist
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            if (state.phase == CallPhase.Error) {
+                Text(
+                    text = state.error ?: "Something went wrong",
+                    style = BlinkTypography.bodyMedium,
+                    color = Ember
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ControlButton(
+                    onClick = onToggleMic,
+                    container = Glass,
+                    content = {
+                        Icon(
+                            imageVector = if (state.micOn) Icons.Default.Mic else Icons.Default.MicOff,
+                            contentDescription = "Microphone",
+                            tint = Fog
+                        )
+                    }
+                )
+                ControlButton(
+                    onClick = onToggleCam,
+                    container = Glass,
+                    content = {
+                        Icon(
+                            imageVector = if (state.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                            contentDescription = "Camera",
+                            tint = Fog
+                        )
+                    }
+                )
+                ControlButton(
+                    onClick = onSwitchCamera,
+                    container = Glass,
+                    content = {
+                        Icon(
+                            imageVector = Icons.Default.Cameraswitch,
+                            contentDescription = "Flip camera",
+                            tint = Fog
+                        )
+                    }
+                )
+                ControlButton(
+                    onClick = onNext,
+                    container = Signal.copy(alpha = 0.2f),
+                    content = {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Next person",
+                            tint = Signal
+                        )
+                    }
+                )
+                ControlButton(
+                    onClick = onEnd,
+                    container = Ember,
+                    content = {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "End call",
+                            tint = Fog
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchingOverlay(message: String) {
+    val pulse = rememberInfiniteTransition(label = "search")
+    val scale by pulse.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scale"
+    )
+    val alpha by pulse.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.7f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "alpha"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xF00A1210), Color(0xE60A1210))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(120.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(90.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = alpha
+                        }
+                        .border(2.dp, Signal, CircleShape)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .background(Signal, CircleShape)
+                )
+            }
+            Spacer(modifier = Modifier.height(28.dp))
+            Text(
+                text = "BLINK",
+                style = BlinkTypography.headlineMedium,
+                color = Fog
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = BlinkTypography.bodyLarge,
+                color = Mist
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlButton(
+    onClick: () -> Unit,
+    container: Color,
+    content: @Composable () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(56.dp)
+            .clip(CircleShape)
+            .background(container)
+            .border(1.dp, GlassBorder, CircleShape)
+    ) {
+        content()
+    }
+}
