@@ -1,6 +1,8 @@
 package com.blink.randomcall.signaling
 
 import android.util.Log
+import com.blink.randomcall.engagement.GiftType
+import com.blink.randomcall.engagement.SoftLanguage
 import com.blink.randomcall.location.DeviceLocation
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
@@ -14,7 +16,15 @@ import java.net.URISyntaxException
 data class PeerProfile(
     val userId: String?,
     val gender: UserGender?,
-    val country: String?
+    val country: String?,
+    val language: String? = null,
+    val rating: Int = 0
+)
+
+data class PresenceInfo(
+    val online: Int,
+    val waiting: Int,
+    val inCall: Int
 )
 
 class SignalingClient(
@@ -25,13 +35,21 @@ class SignalingClient(
         fun onConnected()
         fun onDisconnected()
         fun onWaiting()
-        fun onMatched(roomId: String, isOfferer: Boolean, peerId: String, peer: PeerProfile?)
+        fun onMatched(roomId: String, isOfferer: Boolean, peerId: String, peer: PeerProfile?, previewMs: Long)
         fun onOffer(sdp: String)
         fun onAnswer(sdp: String)
         fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int)
         fun onPeerLeft()
         fun onBanned(reason: String)
         fun onSafetyAction(message: String)
+        fun onPresence(presence: PresenceInfo)
+        fun onPeopleWaiting(presence: PresenceInfo)
+        fun onAlmostMatched(interest: String, count: Int)
+        fun onLikeReceived(fromUserId: String)
+        fun onFriendRequest(fromUserId: String)
+        fun onFriendAccepted(userId: String)
+        fun onFriendOnline(userId: String)
+        fun onGiftReceived(fromUserId: String, gift: String)
         fun onError(message: String)
     }
 
@@ -39,24 +57,37 @@ class SignalingClient(
     private var userId: String? = null
     private var ageVerified: Boolean = false
     private var blockedIds: Set<String> = emptySet()
+    private var friendIds: Set<String> = emptySet()
     private var gender: UserGender? = null
     private var interest: InterestPreference = InterestPreference.Anyone
+    private var language: SoftLanguage = SoftLanguage.Any
     private var location: DeviceLocation? = null
+    private var boost: Boolean = false
 
-    fun setIdentity(userId: String, ageVerified: Boolean, blockedIds: Set<String>) {
+    fun setIdentity(
+        userId: String,
+        ageVerified: Boolean,
+        blockedIds: Set<String>,
+        friendIds: Set<String>
+    ) {
         this.userId = userId
         this.ageVerified = ageVerified
         this.blockedIds = blockedIds
+        this.friendIds = friendIds
     }
 
     fun setProfile(
         gender: UserGender,
         interest: InterestPreference,
-        location: DeviceLocation?
+        language: SoftLanguage,
+        location: DeviceLocation?,
+        boost: Boolean
     ) {
         this.gender = gender
         this.interest = interest
+        this.language = language
         this.location = location
+        this.boost = boost
     }
 
     fun connect() {
@@ -69,19 +100,17 @@ class SignalingClient(
                 .build()
             socket = IO.socket(serverUrl, options).apply {
                 on(Socket.EVENT_CONNECT) {
-                    Log.d(TAG, "Connected to signaling")
                     emit(
                         "register",
                         JSONObject()
                             .put("userId", userId)
                             .put("ageVerified", ageVerified)
                             .put("blocked", JSONArray(blockedIds.toList()))
+                            .put("friends", JSONArray(friendIds.toList()))
                     )
                     listener.onConnected()
                 }
-                on(Socket.EVENT_DISCONNECT) {
-                    listener.onDisconnected()
-                }
+                on(Socket.EVENT_DISCONNECT) { listener.onDisconnected() }
                 on(Socket.EVENT_CONNECT_ERROR) {
                     listener.onError("Can't reach matchmaking server. Is it running?")
                 }
@@ -92,7 +121,8 @@ class SignalingClient(
                         roomId = data.getString("roomId"),
                         isOfferer = data.getBoolean("isOfferer"),
                         peerId = data.getString("peerId"),
-                        peer = data.optJSONObject("peer")?.toPeerProfile()
+                        peer = data.optJSONObject("peer")?.toPeerProfile(),
+                        previewMs = data.optLong("previewMs", 1600L)
                     )
                 }
                 on("offer") { args ->
@@ -118,9 +148,41 @@ class SignalingClient(
                 }
                 on("safety-action") { args ->
                     val data = args.firstOrNull() as? JSONObject
-                    listener.onSafetyAction(
-                        data?.optString("message") ?: "Safety action applied"
-                    )
+                    listener.onSafetyAction(data?.optString("message") ?: "Safety action applied")
+                }
+                on("presence") { args ->
+                    (args.firstOrNull() as? JSONObject)?.toPresence()?.let(listener::onPresence)
+                }
+                on("people-waiting") { args ->
+                    (args.firstOrNull() as? JSONObject)?.toPresence()?.let(listener::onPeopleWaiting)
+                }
+                on("almost-matched") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    val interestName = data.optString("interest")
+                    val count = data.optInt("count", 0)
+                    if (count > 0 && interestName.isNotBlank()) {
+                        listener.onAlmostMatched(interestName, count)
+                    }
+                }
+                on("like-received") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onLikeReceived(data.optString("fromUserId"))
+                }
+                on("friend-request") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onFriendRequest(data.optString("fromUserId"))
+                }
+                on("friend-accepted") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onFriendAccepted(data.optString("userId"))
+                }
+                on("friend-online") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onFriendOnline(data.optString("userId"))
+                }
+                on("gift-received") { args ->
+                    val data = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGiftReceived(data.optString("fromUserId"), data.optString("gift"))
                 }
                 on("error-message") { args ->
                     val data = args.firstOrNull() as? JSONObject
@@ -133,20 +195,28 @@ class SignalingClient(
         }
     }
 
-    fun findMatch() {
-        socket?.emit("find-match", profilePayload())
+    fun findMatch() = socket?.emit("find-match", profilePayload())
+    fun next() = socket?.emit("next", profilePayload())
+    fun leave() = socket?.emit("leave")
+    fun instantDisconnect() = socket?.emit("instant-disconnect")
+
+    fun ratePeer(targetUserId: String, liked: Boolean) {
+        socket?.emit(
+            "rate-peer",
+            JSONObject().put("targetUserId", targetUserId).put("liked", liked)
+        )
     }
 
-    fun next() {
-        socket?.emit("next", profilePayload())
+    fun sendFriendRequest(targetUserId: String) {
+        socket?.emit("friend-request", JSONObject().put("targetUserId", targetUserId))
     }
 
-    fun leave() {
-        socket?.emit("leave")
+    fun acceptFriend(fromUserId: String) {
+        socket?.emit("friend-accept", JSONObject().put("fromUserId", fromUserId))
     }
 
-    fun instantDisconnect() {
-        socket?.emit("instant-disconnect")
+    fun sendGift(gift: GiftType) {
+        socket?.emit("send-gift", JSONObject().put("gift", gift.name))
     }
 
     fun reportUser(
@@ -170,20 +240,12 @@ class SignalingClient(
     fun safetyAlert(type: String, confidence: Float) {
         socket?.emit(
             "safety-alert",
-            JSONObject()
-                .put("type", type)
-                .put("confidence", confidence.toDouble())
+            JSONObject().put("type", type).put("confidence", confidence.toDouble())
         )
     }
 
-    fun sendOffer(sdp: String) {
-        socket?.emit("offer", JSONObject().put("sdp", sdp))
-    }
-
-    fun sendAnswer(sdp: String) {
-        socket?.emit("answer", JSONObject().put("sdp", sdp))
-    }
-
+    fun sendOffer(sdp: String) = socket?.emit("offer", JSONObject().put("sdp", sdp))
+    fun sendAnswer(sdp: String) = socket?.emit("answer", JSONObject().put("sdp", sdp))
     fun sendIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int) {
         socket?.emit(
             "ice-candidate",
@@ -206,16 +268,24 @@ class SignalingClient(
             .put("ageVerified", ageVerified)
             .put("gender", gender?.wireValue)
             .put("interestedIn", interest.wireValue)
+            .put("language", language.wireValue)
             .put("country", location?.country)
+            .put("boost", boost)
     }
 
-    private fun JSONObject.toPeerProfile(): PeerProfile {
-        return PeerProfile(
-            userId = optString("userId").ifBlank { null },
-            gender = UserGender.fromWire(optString("gender").ifBlank { null }),
-            country = optString("country").ifBlank { null }
-        )
-    }
+    private fun JSONObject.toPeerProfile() = PeerProfile(
+        userId = optString("userId").ifBlank { null },
+        gender = UserGender.fromWire(optString("gender").ifBlank { null }),
+        country = optString("country").ifBlank { null },
+        language = optString("language").ifBlank { null },
+        rating = optInt("rating", 0)
+    )
+
+    private fun JSONObject.toPresence() = PresenceInfo(
+        online = optInt("online", 0),
+        waiting = optInt("waiting", 0),
+        inCall = optInt("inCall", 0)
+    )
 
     companion object {
         private const val TAG = "SignalingClient"

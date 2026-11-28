@@ -16,7 +16,7 @@ app.use(cors());
 app.use(express.json({ limit: "256kb" }));
 
 /** @type {string[]} */
-const waitingQueue = [];
+let waitingQueue = [];
 /** @type {Map<string, { a: string, b: string, matchedAt: number }>} */
 const rooms = new Map();
 /** @type {Map<string, string>} */
@@ -27,15 +27,19 @@ const profiles = new Map();
 const socketToUser = new Map();
 /** @type {Map<string, string>} */
 const userToSocket = new Map();
+/** @type {Map<string, number>} */
+const demandByInterest = new Map();
+/** @type {Map<string, number>} */
+const ratings = new Map();
 
 function loadState() {
   try {
     if (!fs.existsSync(DATA_FILE)) {
-      return { bans: {}, strikes: {}, reports: [], queue: [] };
+      return { bans: {}, strikes: {}, reports: [], queue: [], ratings: {} };
     }
     return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
   } catch {
-    return { bans: {}, strikes: {}, reports: [], queue: [] };
+    return { bans: {}, strikes: {}, reports: [], queue: [], ratings: {} };
   }
 }
 
@@ -48,6 +52,7 @@ function saveState() {
         strikes: moderation.strikes,
         reports: moderation.reports.slice(-500),
         queue: moderation.queue.slice(-500),
+        ratings: Object.fromEntries(ratings.entries()),
       },
       null,
       2
@@ -56,6 +61,9 @@ function saveState() {
 }
 
 const moderation = loadState();
+if (moderation.ratings) {
+  for (const [k, v] of Object.entries(moderation.ratings)) ratings.set(k, Number(v) || 0);
+}
 
 function isBanned(userId) {
   const ban = moderation.bans[userId];
@@ -121,14 +129,55 @@ function addStrike(userId, reason) {
   return next;
 }
 
+function onlineCount() {
+  return io.engine.clientsCount || 0;
+}
+
+function presencePayload() {
+  return {
+    online: onlineCount(),
+    waiting: waitingQueue.length,
+    inCall: rooms.size * 2,
+  };
+}
+
+function broadcastPresence() {
+  io.emit("presence", presencePayload());
+}
+
+function trackDemand(interestedIn) {
+  if (!interestedIn || interestedIn === "any") return;
+  demandByInterest.set(interestedIn, (demandByInterest.get(interestedIn) || 0) + 1);
+}
+
+function almostMatchedFor(interest) {
+  const key = interest && interest !== "any" ? interest : null;
+  if (!key) {
+    let top = null;
+    let count = 0;
+    for (const [k, v] of demandByInterest.entries()) {
+      if (v > count) {
+        top = k;
+        count = v;
+      }
+    }
+    if (!top || count <= 0) return null;
+    return { interest: top, count };
+  }
+  return { interest: key, count: demandByInterest.get(key) || 0 };
+}
+
 app.get("/", (_req, res) => {
   res.json({
     name: "Blink signaling",
     status: "ok",
-    waiting: waitingQueue.length,
-    rooms: rooms.size,
+    ...presencePayload(),
     openModeration: moderation.queue.filter((q) => q.status === "open").length,
   });
+});
+
+app.get("/presence", (_req, res) => {
+  res.json(presencePayload());
 });
 
 app.get("/moderation/queue", (_req, res) => {
@@ -183,10 +232,15 @@ function normalizeProfile(payload) {
     typeof data.interestedIn === "string" && data.interestedIn.trim()
       ? data.interestedIn.trim().toLowerCase()
       : "any";
+  const language =
+    typeof data.language === "string" && data.language.trim()
+      ? data.language.trim().toLowerCase()
+      : "any";
   const userId =
     typeof data.userId === "string" && data.userId.trim() ? data.userId.trim() : null;
   const ageVerified = Boolean(data.ageVerified);
-  return { gender, country, interestedIn, userId, ageVerified };
+  const boost = Boolean(data.boost);
+  return { gender, country, interestedIn, language, userId, ageVerified, boost };
 }
 
 function publicProfile(socketId) {
@@ -195,15 +249,21 @@ function publicProfile(socketId) {
     userId: profile.userId || null,
     gender: profile.gender || null,
     country: profile.country || null,
+    language: profile.language || "any",
+    rating: ratings.get(profile.userId) || 0,
   };
 }
 
 function preferencesCompatible(aId, bId) {
-  const a = profiles.get(aId) || { gender: null, interestedIn: "any" };
-  const b = profiles.get(bId) || { gender: null, interestedIn: "any" };
+  const a = profiles.get(aId) || { gender: null, interestedIn: "any", language: "any" };
+  const b = profiles.get(bId) || { gender: null, interestedIn: "any", language: "any" };
   const aOk = (a.interestedIn || "any") === "any" || a.interestedIn === b.gender;
   const bOk = (b.interestedIn || "any") === "any" || b.interestedIn === a.gender;
-  return aOk && bOk;
+  const langOk =
+    (a.language || "any") === "any" ||
+    (b.language || "any") === "any" ||
+    a.language === b.language;
+  return aOk && bOk && langOk;
 }
 
 function leaveRoom(socketId) {
@@ -218,11 +278,17 @@ function leaveRoom(socketId) {
     socketToRoom.delete(peerId);
     io.to(peerId).emit("peer-left");
   }
+  broadcastPresence();
 }
 
 function removeFromQueue(socketId) {
-  const idx = waitingQueue.indexOf(socketId);
-  if (idx >= 0) waitingQueue.splice(idx, 1);
+  waitingQueue = waitingQueue.filter((id) => id !== socketId);
+}
+
+function enqueueWaiter(socketId, boost) {
+  removeFromQueue(socketId);
+  if (boost) waitingQueue.unshift(socketId);
+  else waitingQueue.push(socketId);
 }
 
 function tryMatch(socket) {
@@ -263,19 +329,29 @@ function tryMatch(socket) {
       isOfferer: true,
       peerId: socket.id,
       peer: publicProfile(socket.id),
+      previewMs: 1600,
     });
     socket.emit("matched", {
       roomId,
       isOfferer: false,
       peerId,
       peer: publicProfile(peerId),
+      previewMs: 1600,
     });
+    broadcastPresence();
     return;
   }
 
   for (const id of deferred) waitingQueue.push(id);
-  waitingQueue.push(socket.id);
+  const me = profiles.get(socket.id) || {};
+  enqueueWaiter(socket.id, Boolean(me.boost));
+  trackDemand(me.interestedIn);
   socket.emit("waiting");
+  socket.emit("almost-matched", almostMatchedFor(me.interestedIn));
+  broadcastPresence();
+  if (waitingQueue.length > 0) {
+    io.emit("people-waiting", presencePayload());
+  }
 }
 
 function peerSocketId(socketId) {
@@ -286,7 +362,7 @@ function peerSocketId(socketId) {
 }
 
 io.on("connection", (socket) => {
-  console.log(`Connected: ${socket.id}`);
+  broadcastPresence();
 
   socket.on("register", (payload) => {
     const data = payload && typeof payload === "object" ? payload : {};
@@ -312,8 +388,14 @@ io.on("connection", (socket) => {
       userId,
       ageVerified: true,
       blocked: Array.isArray(data.blocked) ? data.blocked : [],
+      friends: Array.isArray(data.friends) ? data.friends : [],
     });
-    socket.emit("registered", { userId });
+    socket.emit("registered", { userId, presence: presencePayload() });
+    for (const friendId of data.friends || []) {
+      const friendSock = userToSocket.get(friendId);
+      if (friendSock) io.to(friendSock).emit("friend-online", { userId });
+    }
+    broadcastPresence();
   });
 
   socket.on("find-match", (payload) => {
@@ -328,6 +410,7 @@ io.on("connection", (socket) => {
       ...profile,
       userId,
       blocked: profiles.get(socket.id)?.blocked || [],
+      friends: profiles.get(socket.id)?.friends || [],
     });
     tryMatch(socket);
   });
@@ -341,6 +424,7 @@ io.on("connection", (socket) => {
       ...profile,
       userId,
       blocked: profiles.get(socket.id)?.blocked || [],
+      friends: profiles.get(socket.id)?.friends || [],
     });
     tryMatch(socket);
   });
@@ -348,12 +432,65 @@ io.on("connection", (socket) => {
   socket.on("leave", () => {
     leaveRoom(socket.id);
     removeFromQueue(socket.id);
+    broadcastPresence();
   });
 
   socket.on("instant-disconnect", () => {
     leaveRoom(socket.id);
     removeFromQueue(socket.id);
     socket.emit("disconnected-safe");
+    broadcastPresence();
+  });
+
+  socket.on("rate-peer", (payload) => {
+    const me = socketToUser.get(socket.id);
+    const targetUserId = payload?.targetUserId;
+    const liked = Boolean(payload?.liked);
+    if (!me || !targetUserId) return;
+    if (liked) {
+      ratings.set(targetUserId, (ratings.get(targetUserId) || 0) + 1);
+      saveState();
+      const targetSock = userToSocket.get(targetUserId);
+      if (targetSock) io.to(targetSock).emit("like-received", { fromUserId: me });
+    }
+    socket.emit("rate-ack", { targetUserId, liked });
+  });
+
+  socket.on("friend-request", (payload) => {
+    const me = socketToUser.get(socket.id);
+    const targetUserId = payload?.targetUserId;
+    if (!me || !targetUserId) return;
+    const targetSock = userToSocket.get(targetUserId);
+    if (targetSock) {
+      io.to(targetSock).emit("friend-request", { fromUserId: me });
+    }
+    socket.emit("friend-request-sent", { targetUserId });
+  });
+
+  socket.on("friend-accept", (payload) => {
+    const me = socketToUser.get(socket.id);
+    const fromUserId = payload?.fromUserId;
+    if (!me || !fromUserId) return;
+    const myProfile = profiles.get(socket.id) || {};
+    myProfile.friends = [...new Set([...(myProfile.friends || []), fromUserId])];
+    profiles.set(socket.id, myProfile);
+    const fromSock = userToSocket.get(fromUserId);
+    if (fromSock) {
+      const fromProfile = profiles.get(fromSock) || {};
+      fromProfile.friends = [...new Set([...(fromProfile.friends || []), me])];
+      profiles.set(fromSock, fromProfile);
+      io.to(fromSock).emit("friend-accepted", { userId: me });
+    }
+    socket.emit("friend-accepted", { userId: fromUserId });
+  });
+
+  socket.on("send-gift", (payload) => {
+    const me = socketToUser.get(socket.id);
+    const gift = payload?.gift || "Wave";
+    const peerId = peerSocketId(socket.id);
+    if (!me || !peerId) return;
+    io.to(peerId).emit("gift-received", { fromUserId: me, gift });
+    socket.emit("gift-sent", { gift });
   });
 
   socket.on("block-user", (payload) => {
@@ -375,6 +512,7 @@ io.on("connection", (socket) => {
       escalation: "standard",
     });
     socket.emit("block-ack", { targetUserId });
+    broadcastPresence();
   });
 
   socket.on("report-user", (payload) => {
@@ -391,9 +529,10 @@ io.on("connection", (socket) => {
       reason,
       autoDetected,
       confidence: payload?.confidence || null,
-      escalation: autoDetected || reason === "underage" || reason === "nudity"
-        ? "human_review"
-        : "standard",
+      escalation:
+        autoDetected || reason === "underage" || reason === "nudity"
+          ? "human_review"
+          : "standard",
       note: payload?.note || null,
     });
 
@@ -401,6 +540,7 @@ io.on("connection", (socket) => {
     leaveRoom(socket.id);
     removeFromQueue(socket.id);
     socket.emit("report-ack", { id: entry.id, strikes });
+    broadcastPresence();
   });
 
   socket.on("safety-alert", (payload) => {
@@ -427,17 +567,6 @@ io.on("connection", (socket) => {
         message: "Possible explicit content detected. Call ended and sent for review.",
       });
     }
-    if (type === "harassment" && confidence >= 0.6) {
-      enqueueModeration({
-        type: "harassment_signal",
-        reporterUserId: me,
-        targetUserId: me,
-        reason: "harassment",
-        autoDetected: true,
-        confidence,
-        escalation: "human_review",
-      });
-    }
   });
 
   socket.on("offer", (payload) => {
@@ -462,8 +591,11 @@ io.on("connection", (socket) => {
     if (userId && userToSocket.get(userId) === socket.id) {
       userToSocket.delete(userId);
     }
+    broadcastPresence();
   });
 });
+
+setInterval(broadcastPresence, 15000);
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Blink signaling server on http://0.0.0.0:${PORT}`);

@@ -21,10 +21,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +37,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,8 +58,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.blink.randomcall.billing.SubscriptionBalances
 import com.blink.randomcall.billing.SubscriptionPack
+import com.blink.randomcall.engagement.CoinPrices
+import com.blink.randomcall.engagement.EngagementSnapshot
+import com.blink.randomcall.engagement.QuestId
+import com.blink.randomcall.engagement.SoftLanguage
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
+import com.blink.randomcall.signaling.PresenceInfo
 import com.blink.randomcall.ui.components.PurchaseDialog
 import com.blink.randomcall.ui.theme.BlinkTypography
 import com.blink.randomcall.ui.theme.Fog
@@ -68,20 +78,33 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     balances: SubscriptionBalances,
+    engagement: EngagementSnapshot,
+    presence: PresenceInfo,
+    language: SoftLanguage,
+    onLanguageChange: (SoftLanguage) -> Unit,
     onPurchase: (SubscriptionPack) -> Unit,
-    onStart: (gender: UserGender, interest: InterestPreference) -> Unit
+    onBuyCoins: (small: Boolean) -> Unit,
+    onBoost: () -> Unit,
+    onSeasonPass: () -> Unit,
+    onClaimQuest: (QuestId) -> Unit,
+    onStart: (gender: UserGender, interest: InterestPreference, language: SoftLanguage) -> Unit
 ) {
-    var selectedGender by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedInterest by rememberSaveable { mutableStateOf(InterestPreference.Anyone.wireValue) }
+    var selectedGender by rememberSaveable {
+        mutableStateOf(engagement.lastGender)
+    }
+    var selectedInterest by rememberSaveable {
+        mutableStateOf(engagement.lastInterest ?: InterestPreference.Anyone.wireValue)
+    }
     var pendingPack by rememberSaveable { mutableStateOf<String?>(null) }
     var interestExpanded by rememberSaveable { mutableStateOf(false) }
+    var languageExpanded by rememberSaveable { mutableStateOf(false) }
     var showPacksSheet by rememberSaveable { mutableStateOf(false) }
+    var showMapSheet by rememberSaveable { mutableStateOf(false) }
+    var showQuestSheet by rememberSaveable { mutableStateOf(false) }
 
     val gender = selectedGender?.let { UserGender.fromWire(it) }
     val interest = InterestPreference.fromWire(selectedInterest)
-    val packToBuy = pendingPack?.let { name ->
-        SubscriptionPack.entries.firstOrNull { it.name == name }
-    }
+    val packToBuy = pendingPack?.let { name -> SubscriptionPack.entries.firstOrNull { it.name == name } }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
 
@@ -89,19 +112,13 @@ fun HomeScreen(
     val ring by pulse.animateFloat(
         initialValue = 0.7f,
         targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Reverse),
         label = "ring"
     )
     val drift by pulse.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
+        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
         label = "drift"
     )
 
@@ -109,13 +126,7 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF07140F),
-                        Color(0xFF0A1210),
-                        Color(0xFF0E1A22)
-                    )
-                )
+                Brush.verticalGradient(listOf(Color(0xFF07140F), Color(0xFF0A1210), Color(0xFF0E1A22)))
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -123,7 +134,7 @@ fun HomeScreen(
             val h = size.height
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Signal.copy(alpha = 0.18f), Color.Transparent),
+                    listOf(Signal.copy(alpha = 0.18f), Color.Transparent),
                     center = Offset(w * (0.2f + drift * 0.15f), h * 0.28f),
                     radius = w * 0.55f
                 ),
@@ -131,189 +142,173 @@ fun HomeScreen(
                 radius = w * 0.55f
             )
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF1B6B8A).copy(alpha = 0.22f), Color.Transparent),
-                    center = Offset(w * 0.85f, h * (0.65f - drift * 0.08f)),
-                    radius = w * 0.5f
-                ),
-                center = Offset(w * 0.85f, h * (0.65f - drift * 0.08f)),
-                radius = w * 0.5f
-            )
-            drawCircle(
                 color = Signal.copy(alpha = 0.35f),
                 radius = 48f * ring,
-                center = Offset(w * 0.5f, h * 0.38f),
+                center = Offset(w * 0.5f, h * 0.34f),
                 style = Stroke(width = 3f)
             )
-            drawCircle(
-                color = Signal.copy(alpha = 0.15f),
-                radius = 78f * ring,
-                center = Offset(w * 0.5f, h * 0.38f),
-                style = Stroke(width = 2f)
-            )
-            drawCircle(
-                color = Signal,
-                radius = 10f,
-                center = Offset(w * 0.5f, h * 0.38f)
-            )
+            drawCircle(color = Signal, radius = 10f, center = Offset(w * 0.5f, h * 0.34f))
         }
 
-        IconButton(
-            onClick = { showPacksSheet = true },
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 40.dp, end = 16.dp)
-                .size(44.dp)
-                .background(Color(0x33121C19), CircleShape)
-                .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                .padding(top = 36.dp, end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Visibility,
-                contentDescription = "Your packs",
-                tint = Signal
-            )
+            IconButton(
+                onClick = { showMapSheet = true },
+                modifier = Modifier
+                    .size(42.dp)
+                    .background(Color(0x33121C19), CircleShape)
+                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
+            ) { Icon(Icons.Default.Map, null, tint = Signal) }
+            IconButton(
+                onClick = { showPacksSheet = true },
+                modifier = Modifier
+                    .size(42.dp)
+                    .background(Color(0x33121C19), CircleShape)
+                    .border(1.dp, Color(0x33FFFFFF), CircleShape)
+            ) { Icon(Icons.Default.Visibility, null, tint = Signal) }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 48.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(modifier = Modifier.height(24.dp))
-                Text(
-                    text = "BLINK",
-                    style = BlinkTypography.displayLarge,
-                    color = Fog
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Random video. Real people.\nOne tap to meet someone new.",
-                    style = BlinkTypography.bodyLarge,
-                    color = Mist,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "I am",
-                    style = BlinkTypography.bodyMedium,
-                    color = Mist
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    UserGender.entries.forEach { option ->
-                        GenderChip(
-                            label = option.label,
-                            selected = gender == option,
-                            onClick = { selectedGender = option.wireValue },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-                Text(
-                    text = "Interested in",
-                    style = BlinkTypography.bodyMedium,
-                    color = Mist
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .background(Color(0x22121C19), RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
-                            .clickable { interestExpanded = true }
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = interest.label,
-                            style = BlinkTypography.bodyLarge,
-                            color = Fog
-                        )
-                        Icon(
-                            imageVector = Icons.Default.ExpandMore,
-                            contentDescription = null,
-                            tint = Mist
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = interestExpanded,
-                        onDismissRequest = { interestExpanded = false },
-                        modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .background(Ink)
-                    ) {
-                        InterestPreference.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (option == InterestPreference.Anyone) {
-                                            option.label
-                                        } else {
-                                            "${option.label} · ₹99 pack"
-                                        },
-                                        color = if (interest == option) Signal else Fog
-                                    )
-                                },
-                                onClick = {
-                                    selectedInterest = option.wireValue
-                                    interestExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(22.dp))
-                Button(
-                    onClick = {
-                        val g = gender ?: return@Button
-                        if (interest.requiresPreferencePack && balances.preferenceCredits <= 0) {
-                            pendingPack = SubscriptionPack.Preference.name
-                            return@Button
-                        }
-                        onStart(g, interest)
-                    },
-                    enabled = gender != null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Signal,
-                        contentColor = Ink,
-                        disabledContainerColor = Signal.copy(alpha = 0.28f),
-                        disabledContentColor = Ink.copy(alpha = 0.5f)
-                    )
-                ) {
-                    Text(
-                        text = "Start random call",
-                        style = BlinkTypography.labelLarge
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = "Camera & mic required · Be kind",
-                    style = BlinkTypography.bodyMedium,
-                    color = SignalDim
-                )
+            Text("BLINK", style = BlinkTypography.displayLarge, color = Fog)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                "${presence.online} online · ${presence.waiting} waiting",
+                style = BlinkTypography.bodyMedium,
+                color = Signal
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                "Lv ${engagement.level} · ${engagement.coins} coins · 🔥 ${engagement.streakDays} day streak",
+                style = BlinkTypography.bodyMedium,
+                color = Mist
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { engagement.xpProgress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp),
+                color = Signal,
+                trackColor = Color(0x33FFFFFF)
+            )
+            engagement.almostMatchedHint?.let {
                 Spacer(modifier = Modifier.height(8.dp))
+                Text(it, style = BlinkTypography.bodyMedium, color = SignalDim, textAlign = TextAlign.Center)
             }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onBoost) {
+                    Icon(Icons.Default.Bolt, null, tint = Signal, modifier = Modifier.size(16.dp))
+                    Text(
+                        if (engagement.boostActiveUntilMs > System.currentTimeMillis()) " Boost on"
+                        else " Boost",
+                        color = Signal
+                    )
+                }
+                TextButton(onClick = { showQuestSheet = true }) {
+                    Text("Quests", color = Signal)
+                }
+                TextButton(onClick = onSeasonPass) {
+                    Text(if (engagement.seasonPassActive) "Pass ✓" else "Season", color = Signal)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Text("I am", style = BlinkTypography.bodyMedium, color = Mist)
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                UserGender.entries.forEach { option ->
+                    ChoiceChip(
+                        label = option.label,
+                        selected = gender == option,
+                        onClick = { selectedGender = option.wireValue },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("Interested in", style = BlinkTypography.bodyMedium, color = Mist)
+            Spacer(modifier = Modifier.height(8.dp))
+            DropdownField(
+                label = interest.label,
+                expanded = interestExpanded,
+                onExpand = { interestExpanded = true },
+                onDismiss = { interestExpanded = false }
+            ) {
+                InterestPreference.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (option.requiresPreferencePack) "${option.label} · coins/pack"
+                                else option.label,
+                                color = Fog
+                            )
+                        },
+                        onClick = {
+                            selectedInterest = option.wireValue
+                            interestExpanded = false
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Text("Language", style = BlinkTypography.bodyMedium, color = Mist)
+            Spacer(modifier = Modifier.height(8.dp))
+            DropdownField(
+                label = language.label,
+                expanded = languageExpanded,
+                onExpand = { languageExpanded = true },
+                onDismiss = { languageExpanded = false }
+            ) {
+                SoftLanguage.entries.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.label, color = Fog) },
+                        onClick = {
+                            onLanguageChange(option)
+                            languageExpanded = false
+                        }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Button(
+                onClick = {
+                    val g = gender ?: return@Button
+                    onStart(g, interest, language)
+                },
+                enabled = gender != null,
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Signal,
+                    contentColor = Ink,
+                    disabledContainerColor = Signal.copy(alpha = 0.28f),
+                    disabledContentColor = Ink.copy(alpha = 0.5f)
+                )
+            ) {
+                Text("Start random call", style = BlinkTypography.labelLarge)
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                "Camera on · Face required · Be kind",
+                style = BlinkTypography.bodyMedium,
+                color = SignalDim
+            )
+            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 
@@ -321,24 +316,80 @@ fun HomeScreen(
         ModalBottomSheet(
             onDismissRequest = { showPacksSheet = false },
             sheetState = sheetState,
-            containerColor = Color(0xFF0F1A17),
-            contentColor = Fog
+            containerColor = Color(0xFF0F1A17)
         ) {
-            PacksBottomSheet(
-                balances = balances,
-                onBuyPreference = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(24.dp)
+            ) {
+                Text("Wallet & packs", style = BlinkTypography.headlineMedium, color = Fog)
+                Spacer(Modifier.height(8.dp))
+                Text("${engagement.coins} coins", color = Signal, style = BlinkTypography.labelLarge)
+                Spacer(Modifier.height(8.dp))
+                Text("Choice left: ${balances.preferenceCredits} · Hide left: ${balances.hideVideoCredits}", color = Mist)
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = { onBuyCoins(true) }) {
+                    Text("Buy ${CoinPrices.COIN_PACK_SMALL_AMOUNT} coins · ₹${CoinPrices.COIN_PACK_SMALL}", color = Signal)
+                }
+                TextButton(onClick = { onBuyCoins(false) }) {
+                    Text("Buy ${CoinPrices.COIN_PACK_LARGE_AMOUNT} coins · ₹${CoinPrices.COIN_PACK_LARGE}", color = Signal)
+                }
+                TextButton(onClick = {
                     scope.launch { sheetState.hide() }.invokeOnCompletion {
                         showPacksSheet = false
                         pendingPack = SubscriptionPack.Preference.name
                     }
-                },
-                onBuyHideVideo = {
+                }) { Text("₹99 choice pack", color = Signal) }
+                TextButton(onClick = {
                     scope.launch { sheetState.hide() }.invokeOnCompletion {
                         showPacksSheet = false
                         pendingPack = SubscriptionPack.HideVideo.name
                     }
+                }) { Text("₹199 hide pack", color = Signal) }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showMapSheet) {
+        ModalBottomSheet(onDismissRequest = { showMapSheet = false }, containerColor = Color(0xFF0F1A17)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(24.dp)) {
+                Text("Countries met", style = BlinkTypography.headlineMedium, color = Fog)
+                Spacer(Modifier.height(8.dp))
+                if (engagement.countriesMet.isEmpty()) {
+                    Text("Chat people around the world to fill your map.", color = Mist)
+                } else {
+                    engagement.countriesMet.sorted().forEach {
+                        Text("• $it", color = Fog, modifier = Modifier.padding(vertical = 4.dp))
+                    }
                 }
-            )
+                Spacer(Modifier.height(8.dp))
+                Text("Badges: ${engagement.badges.joinToString { it.title }.ifBlank { "none yet" }}", color = Mist)
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showQuestSheet) {
+        ModalBottomSheet(onDismissRequest = { showQuestSheet = false }, containerColor = Color(0xFF0F1A17)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(24.dp)) {
+                Text("Daily quests", style = BlinkTypography.headlineMedium, color = Fog)
+                Spacer(Modifier.height(12.dp))
+                engagement.quests.forEach { q ->
+                    Text(q.id.title, color = Fog)
+                    Text("${q.progress}/${q.id.target}", color = Mist)
+                    if (q.completed && !q.claimed) {
+                        TextButton(onClick = { onClaimQuest(q.id) }) {
+                            Text("Claim ${q.id.rewardCoins} coins", color = Signal)
+                        }
+                    } else if (q.claimed) {
+                        Text("Claimed", color = SignalDim)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
         }
     }
 
@@ -355,110 +406,49 @@ fun HomeScreen(
 }
 
 @Composable
-private fun PacksBottomSheet(
-    balances: SubscriptionBalances,
-    onBuyPreference: () -> Unit,
-    onBuyHideVideo: () -> Unit
+private fun DropdownField(
+    label: String,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-    ) {
-        Text("Your packs", style = BlinkTypography.headlineMedium, color = Fog)
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = "Buy credits for choice matching and hiding your camera.",
-            style = BlinkTypography.bodyMedium,
-            color = Mist
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-
-        PackRow(
-            title = SubscriptionPack.Preference.title,
-            detail = "₹${SubscriptionPack.Preference.priceInr} · ${SubscriptionPack.Preference.matches} matches",
-            left = "${balances.preferenceCredits} left",
-            description = SubscriptionPack.Preference.description,
-            onBuy = onBuyPreference
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-        PackRow(
-            title = SubscriptionPack.HideVideo.title,
-            detail = "₹${SubscriptionPack.HideVideo.priceInr} · ${SubscriptionPack.HideVideo.matches} matches",
-            left = "${balances.hideVideoCredits} left",
-            description = SubscriptionPack.HideVideo.description,
-            onBuy = onBuyHideVideo
-        )
-        Spacer(modifier = Modifier.height(24.dp))
-    }
-}
-
-@Composable
-private fun PackRow(
-    title: String,
-    detail: String,
-    left: String,
-    description: String,
-    onBuy: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0x22121C19), RoundedCornerShape(16.dp))
-            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-            .padding(16.dp)
-    ) {
+    Box(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .background(Color(0x22121C19), RoundedCornerShape(14.dp))
+                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+                .clickable(onClick = onExpand)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = BlinkTypography.labelLarge, color = Fog)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(detail, style = BlinkTypography.bodyMedium, color = Signal)
-            }
-            Text(left, style = BlinkTypography.bodyMedium, color = Mist)
+            Text(label, style = BlinkTypography.bodyLarge, color = Fog)
+            Icon(Icons.Default.ExpandMore, null, tint = Mist)
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(description, style = BlinkTypography.bodyMedium, color = Mist)
-        Spacer(modifier = Modifier.height(10.dp))
-        TextButton(onClick = onBuy) {
-            Text("Buy", color = Signal)
+        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, modifier = Modifier.background(Ink)) {
+            content()
         }
     }
 }
 
 @Composable
-private fun GenderChip(
+private fun ChoiceChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(14.dp)
     Box(
         modifier = modifier
-            .height(48.dp)
-            .background(
-                color = if (selected) Signal.copy(alpha = 0.2f) else Color(0x22121C19),
-                shape = shape
-            )
-            .border(
-                width = 1.dp,
-                color = if (selected) Signal else Color(0x33FFFFFF),
-                shape = shape
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
+            .height(46.dp)
+            .background(if (selected) Signal.copy(alpha = 0.2f) else Color(0x22121C19), RoundedCornerShape(14.dp))
+            .border(1.dp, if (selected) Signal else Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            style = BlinkTypography.bodyMedium,
-            color = if (selected) Signal else Fog,
-            textAlign = TextAlign.Center
-        )
+        Text(label, color = if (selected) Signal else Fog, style = BlinkTypography.bodyMedium, textAlign = TextAlign.Center)
     }
 }

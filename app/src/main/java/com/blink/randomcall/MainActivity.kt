@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -30,6 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.blink.randomcall.billing.SubscriptionPack
+import com.blink.randomcall.engagement.CoinPrices
+import com.blink.randomcall.model.InterestPreference
+import com.blink.randomcall.ui.components.PostCallSheet
 import com.blink.randomcall.ui.components.PurchaseDialog
 import com.blink.randomcall.ui.components.ReportDialog
 import com.blink.randomcall.ui.screens.AgeGateScreen
@@ -53,39 +58,38 @@ class MainActivity : ComponentActivity() {
 
     private val screenCaptureCallback: Activity.ScreenCaptureCallback? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            Activity.ScreenCaptureCallback {
-                viewModel.onScreenCaptureAttempt()
-            }
-        } else {
-            null
-        }
+            Activity.ScreenCaptureCallback { viewModel.onScreenCaptureAttempt() }
+        } else null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Block screenshots / screen recording of call UI without consent pathway.
         window.setFlags(
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE
         )
         enableEdgeToEdge()
         setContent {
-            BlinkTheme {
-                BlinkApp(viewModel = viewModel)
-            }
+            BlinkTheme { BlinkApp(viewModel) }
         }
     }
 
     override fun onStart() {
         super.onStart()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            screenCaptureCallback?.let { registerScreenCaptureCallback(mainExecutor, it) }
+            try {
+                screenCaptureCallback?.let { registerScreenCaptureCallback(mainExecutor, it) }
+            } catch (_: SecurityException) {
+            }
         }
     }
 
     override fun onStop() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            screenCaptureCallback?.let { unregisterScreenCaptureCallback(it) }
+            try {
+                screenCaptureCallback?.let { unregisterScreenCaptureCallback(it) }
+            } catch (_: Exception) {
+            }
         }
         super.onStop()
     }
@@ -95,66 +99,116 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BlinkApp(viewModel: CallViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val permissions = rememberMultiplePermissionsState(
-        listOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        )
-    )
+    val permissionList = buildList {
+        add(Manifest.permission.CAMERA)
+        add(Manifest.permission.RECORD_AUDIO)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    val permissions = rememberMultiplePermissionsState(permissionList)
 
     when {
         !state.ageVerified -> {
             AgeGateScreen(
                 error = state.ageError,
-                onSubmit = { year, month, day, attested ->
-                    viewModel.submitAgeAssurance(year, month, day, attested)
-                }
+                onSubmit = viewModel::submitAgeAssurance
             )
         }
         !permissions.allPermissionsGranted -> {
-            PermissionGate(
-                onRequest = { permissions.launchMultiplePermissionRequest() }
-            )
+            PermissionGate(onRequest = { permissions.launchMultiplePermissionRequest() })
         }
         state.phase == CallPhase.Idle -> {
             HomeScreen(
                 balances = state.balances,
+                engagement = state.engagement,
+                presence = state.presence,
+                language = state.language,
+                onLanguageChange = viewModel::setLanguage,
                 onPurchase = viewModel::purchase,
-                onStart = { gender, interest ->
-                    viewModel.startMatching(gender, interest)
+                onBuyCoins = viewModel::buyCoins,
+                onBoost = viewModel::activateBoost,
+                onSeasonPass = viewModel::buySeasonPass,
+                onClaimQuest = viewModel::claimQuest,
+                onStart = { gender, interest, language ->
+                    viewModel.startMatching(gender, interest, language)
+                }
+            )
+        }
+        state.phase == CallPhase.PostCall -> {
+            // Keep a dark backdrop while post-call sheet is shown
+            Box(Modifier.fillMaxSize().background(Ink))
+            PostCallSheet(
+                peerCountry = state.peerCountry,
+                onLike = { viewModel.ratePeer(true) },
+                onDislike = { viewModel.ratePeer(false) },
+                onAddFriend = viewModel::sendFriendRequest,
+                onDone = viewModel::finishPostCall,
+                onRematch = {
+                    val g = state.myGender
+                    if (g != null) {
+                        val interest = InterestPreference.fromWire(state.engagement.lastInterest)
+                        viewModel.finishPostCall()
+                        viewModel.startMatching(g, interest, state.language)
+                    } else {
+                        viewModel.finishPostCall()
+                    }
                 }
             )
         }
         else -> {
             CallScreen(
                 state = state,
-                onRenderersReady = { local, remote ->
-                    viewModel.bindRenderers(local, remote)
-                },
+                onRenderersReady = viewModel::bindRenderers,
                 onToggleMic = viewModel::toggleMic,
                 onToggleCam = viewModel::toggleCamera,
                 onSwitchCamera = viewModel::switchCamera,
                 onNext = viewModel::nextPartner,
                 onEnd = viewModel::endCall,
                 onReport = viewModel::openReportDialog,
-                onBlock = viewModel::blockPeer
+                onBlock = viewModel::blockPeer,
+                onSendGift = viewModel::sendGift
             )
         }
     }
 
-    val pack = when (state.paywall) {
-        PaywallReason.Preference -> SubscriptionPack.Preference
-        PaywallReason.HideVideo -> SubscriptionPack.HideVideo
-        null -> null
-    }
-    if (pack != null) {
-        PurchaseDialog(
-            pack = pack,
-            onConfirm = { viewModel.purchase(pack) },
+    when (state.paywall) {
+        PaywallReason.Preference -> PurchaseDialog(
+            pack = SubscriptionPack.Preference,
+            onConfirm = { viewModel.purchase(SubscriptionPack.Preference) },
             onDismiss = viewModel::dismissPaywall
         )
+        PaywallReason.HideVideo -> PurchaseDialog(
+            pack = SubscriptionPack.HideVideo,
+            onConfirm = { viewModel.purchase(SubscriptionPack.HideVideo) },
+            onDismiss = viewModel::dismissPaywall
+        )
+        PaywallReason.Coins, PaywallReason.Boost, PaywallReason.SeasonPass -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissPaywall,
+                containerColor = Ink,
+                title = { Text("Need more coins", color = Fog) },
+                text = {
+                    Text(
+                        "Boost ₹${CoinPrices.BOOST} coins · Season ₹${CoinPrices.SEASON_PASS} · or buy a coin pack.",
+                        color = Mist
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.buyCoins(true) }) {
+                        Text("Buy coins", color = Signal)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissPaywall) {
+                        Text("Not now", color = Mist)
+                    }
+                }
+            )
+        }
+        null -> Unit
     }
 
     if (state.showReportDialog) {
@@ -163,29 +217,38 @@ private fun BlinkApp(viewModel: CallViewModel) {
             onDismiss = viewModel::dismissReportDialog
         )
     }
+
+    state.pendingFriendFrom?.let {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissFriendRequest,
+            containerColor = Ink,
+            title = { Text("Friend request", color = Fog) },
+            text = { Text("Someone wants to stay connected.", color = Mist) },
+            confirmButton = {
+                TextButton(onClick = viewModel::acceptFriendRequest) {
+                    Text("Accept", color = Signal)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissFriendRequest) {
+                    Text("Ignore", color = Mist)
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun PermissionGate(onRequest: () -> Unit) {
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Ink)
-            .padding(28.dp),
+        modifier = Modifier.fillMaxSize().background(Ink).padding(28.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = "BLINK",
-                style = BlinkTypography.displayLarge,
-                color = Fog
-            )
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text("BLINK", style = BlinkTypography.displayLarge, color = Fog)
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Camera, microphone, and location access are needed for video calls.",
+                "Camera, mic, location, and notifications keep matching fast and safe.",
                 style = BlinkTypography.bodyLarge,
                 color = Mist,
                 textAlign = TextAlign.Center
@@ -193,16 +256,11 @@ private fun PermissionGate(onRequest: () -> Unit) {
             Spacer(modifier = Modifier.height(28.dp))
             Button(
                 onClick = onRequest,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Signal,
-                    contentColor = Ink
-                )
+                colors = ButtonDefaults.buttonColors(containerColor = Signal, contentColor = Ink)
             ) {
-                Text("Allow camera, mic & location", style = BlinkTypography.labelLarge)
+                Text("Allow permissions", style = BlinkTypography.labelLarge)
             }
         }
     }

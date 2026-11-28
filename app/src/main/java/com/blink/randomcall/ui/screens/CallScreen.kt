@@ -47,11 +47,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.blink.randomcall.engagement.GiftType
 import com.blink.randomcall.ui.components.VideoSurface
 import com.blink.randomcall.ui.theme.BlinkTypography
 import com.blink.randomcall.ui.theme.Ember
@@ -75,7 +77,8 @@ fun CallScreen(
     onNext: () -> Unit,
     onEnd: () -> Unit,
     onReport: () -> Unit,
-    onBlock: () -> Unit
+    onBlock: () -> Unit,
+    onSendGift: (GiftType) -> Unit
 ) {
     var localReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     var remoteReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
@@ -91,6 +94,7 @@ fun CallScreen(
     val searching = state.phase == CallPhase.Searching ||
         state.phase == CallPhase.Connecting ||
         state.phase == CallPhase.ConnectingPeer ||
+        state.phase == CallPhase.Preview ||
         state.phase == CallPhase.PeerLeft
 
     Box(
@@ -99,7 +103,9 @@ fun CallScreen(
             .background(Ink)
     ) {
         VideoSurface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (state.showPreviewBlur) Modifier.blur(22.dp) else Modifier),
             onReady = {
                 remoteReady = it
                 maybeNotify()
@@ -107,11 +113,41 @@ fun CallScreen(
         )
 
         AnimatedVisibility(
-            visible = searching || !state.remoteConnected,
+            visible = (searching || !state.remoteConnected) && !state.showPreviewBlur,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
             SearchingOverlay(message = state.statusMessage)
+        }
+
+        if (state.showPreviewBlur) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA0A1210)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("New match", style = BlinkTypography.headlineMedium, color = Fog)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        listOfNotNull(state.peerGender?.label, state.peerCountry).joinToString(" · ")
+                            .ifBlank { "Connecting…" },
+                        color = Signal
+                    )
+                }
+            }
+        }
+
+        state.incomingGift?.let { gift ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(Glass, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
+            ) {
+                Text(gift, style = BlinkTypography.headlineMedium, color = Fog)
+            }
         }
 
         Box(
@@ -187,6 +223,7 @@ fun CallScreen(
                 val peerBits = buildList {
                     state.peerGender?.label?.let { add(it) }
                     state.peerCountry?.let { add(it) }
+                    if (state.peerRating > 0) add("★ ${state.peerRating}")
                 }
                 if (peerBits.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -203,6 +240,21 @@ fun CallScreen(
                         style = BlinkTypography.bodyMedium,
                         color = Ember
                     )
+                }
+                if (state.phase == CallPhase.InCall) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GiftType.entries.forEach { gift ->
+                            TextButton(
+                                onClick = { onSendGift(gift) },
+                                modifier = Modifier
+                                    .background(Glass, RoundedCornerShape(16.dp))
+                                    .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+                            ) {
+                                Text("${gift.emoji}", color = Fog)
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
