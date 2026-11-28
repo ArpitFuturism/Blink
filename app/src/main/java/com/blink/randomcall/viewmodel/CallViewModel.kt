@@ -13,16 +13,19 @@ import com.blink.randomcall.location.DeviceLocation
 import com.blink.randomcall.location.DeviceLocationProvider
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
+import com.blink.randomcall.safety.AgeAssuranceStore
+import com.blink.randomcall.safety.BlockStore
+import com.blink.randomcall.safety.HarassmentMonitor
+import com.blink.randomcall.safety.NuditySafetyMonitor
+import com.blink.randomcall.safety.ReportReason
+import com.blink.randomcall.safety.UserIdentityStore
 import com.blink.randomcall.signaling.PeerProfile
 import com.blink.randomcall.signaling.SignalingClient
 import com.blink.randomcall.webrtc.WebRtcClient
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.webrtc.PeerConnection
 import org.webrtc.SurfaceViewRenderer
@@ -43,31 +46,41 @@ enum class PaywallReason {
 }
 
 data class CallUiState(
+    val ageVerified: Boolean = false,
+    val ageError: String? = null,
     val phase: CallPhase = CallPhase.Idle,
     val statusMessage: String = "Meet someone new in a blink.",
     val micOn: Boolean = true,
     val camOn: Boolean = true,
     val remoteConnected: Boolean = false,
     val myGender: UserGender? = null,
+    val peerUserId: String? = null,
     val peerGender: UserGender? = null,
     val peerCountry: String? = null,
-    val canDisconnect: Boolean = true,
-    val disconnectLockSeconds: Int = 0,
     val faceVisible: Boolean = true,
     val faceRequired: Boolean = true,
     val canHideVideo: Boolean = false,
     val balances: SubscriptionBalances = SubscriptionBalances(),
     val paywall: PaywallReason? = null,
+    val showReportDialog: Boolean = false,
+    val captureWarning: String? = null,
+    val banned: Boolean = false,
     val error: String? = null
 )
 
 class CallViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val _uiState = MutableStateFlow(CallUiState())
+    private val _uiState = MutableStateFlow(
+        CallUiState(ageVerified = AgeAssuranceStore(application).isAdultVerified())
+    )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
 
     private val locationProvider = DeviceLocationProvider(application)
     private val subscriptions = SubscriptionStore(application)
+    private val ageStore = AgeAssuranceStore(application)
+    private val identityStore = UserIdentityStore(application)
+    private val blockStore = BlockStore(application)
+
     private var signaling: SignalingClient? = null
     private var webRtc: WebRtcClient? = null
     private var isOfferer = false
@@ -77,10 +90,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private var selectedLocation: DeviceLocation? = null
     private var preferenceCreditConsumed = false
     private var hideCreditConsumed = false
-    private var callConnectedAtMs = 0L
-    private var disconnectTicker: Job? = null
     private var faceMonitor: FacePresenceMonitor? = null
+    private var nudityMonitor: NuditySafetyMonitor? = null
+    private var harassmentMonitor: HarassmentMonitor? = null
     private var localSurface: SurfaceViewRenderer? = null
+    private var remoteSurface: SurfaceViewRenderer? = null
+    private var currentPeerUserId: String? = null
 
     init {
         viewModelScope.launch {
@@ -95,6 +110,17 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun submitAgeAssurance(year: Int, month: Int, day: Int, attested: Boolean) {
+        val result = ageStore.submit(year, month, day, attested)
+        result.onSuccess {
+            _uiState.update { it.copy(ageVerified = true, ageError = null) }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(ageVerified = false, ageError = err.message ?: "Age verification failed")
+            }
+        }
+    }
+
     private val signalingListener = object : SignalingClient.Listener {
         override fun onConnected() {
             _uiState.update {
@@ -104,7 +130,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onDisconnected() {
-            if (_uiState.value.phase != CallPhase.Idle) {
+            if (_uiState.value.phase != CallPhase.Idle && !_uiState.value.banned) {
                 _uiState.update {
                     it.copy(
                         phase = CallPhase.Error,
@@ -127,32 +153,31 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             peerId: String,
             peer: PeerProfile?
         ) {
+            val peerUserId = peer?.userId
+            if (peerUserId != null && blockStore.isBlocked(peerUserId)) {
+                signaling?.next()
+                return
+            }
             this@CallViewModel.isOfferer = isOfferer
-            if (
-                selectedInterest.requiresPreferencePack &&
-                !preferenceCreditConsumed
-            ) {
+            currentPeerUserId = peerUserId
+            if (selectedInterest.requiresPreferencePack && !preferenceCreditConsumed) {
                 if (subscriptions.consumePreferenceCredit()) {
                     preferenceCreditConsumed = true
                 }
             }
-            callConnectedAtMs = System.currentTimeMillis()
-            startDisconnectLockTicker()
             _uiState.update {
                 it.copy(
                     phase = CallPhase.ConnectingPeer,
                     statusMessage = "Match found — connecting…",
                     remoteConnected = false,
+                    peerUserId = peerUserId,
                     peerGender = peer?.gender,
-                    peerCountry = peer?.country,
-                    canDisconnect = false,
-                    disconnectLockSeconds = 5
+                    peerCountry = peer?.country
                 )
             }
             ensurePeerConnection()
-            if (isOfferer) {
-                webRtc?.createOffer()
-            }
+            startSafetyMonitors()
+            if (isOfferer) webRtc?.createOffer()
         }
 
         override fun onOffer(sdp: String) {
@@ -169,20 +194,19 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onPeerLeft() {
-            stopDisconnectLockTicker()
-            stopFaceMonitor()
+            stopSafetyMonitors()
             webRtc?.closePeerConnection()
             preferenceCreditConsumed = false
             hideCreditConsumed = false
+            currentPeerUserId = null
             _uiState.update {
                 it.copy(
                     phase = CallPhase.PeerLeft,
                     statusMessage = "They left. Finding someone new…",
                     remoteConnected = false,
+                    peerUserId = null,
                     peerGender = null,
                     peerCountry = null,
-                    canDisconnect = true,
-                    disconnectLockSeconds = 0,
                     camOn = true,
                     canHideVideo = subscriptions.balances.value.hideVideoCredits > 0
                 )
@@ -192,15 +216,23 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             signaling?.findMatch()
         }
 
-        override fun onLeaveBlocked(waitMs: Long) {
-            val seconds = ((waitMs + 999) / 1000).toInt().coerceAtLeast(1)
+        override fun onBanned(reason: String) {
+            stopSafetyMonitors()
+            signaling?.disconnect()
+            signaling = null
+            webRtc?.closePeerConnection()
             _uiState.update {
                 it.copy(
-                    statusMessage = "Stay for ${seconds}s more before leaving",
-                    canDisconnect = false,
-                    disconnectLockSeconds = seconds
+                    banned = true,
+                    phase = CallPhase.Error,
+                    statusMessage = "Account banned",
+                    error = reason
                 )
             }
+        }
+
+        override fun onSafetyAction(message: String) {
+            instantDisconnect(message)
         }
 
         override fun onError(message: String) {
@@ -253,6 +285,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             mediaStarted = false
         }
         localSurface = local
+        remoteSurface = remote
         webRtc?.attachRenderers(local, remote)
         if (!mediaStarted) {
             webRtc?.startLocalMedia(getApplication())
@@ -261,6 +294,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(camOn = true) }
         }
         maybeStartFaceMonitor()
+        startSafetyMonitors()
     }
 
     fun startMatching(
@@ -269,6 +303,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         serverUrl: String = BuildConfig.SIGNALING_URL
     ) {
         viewModelScope.launch {
+            if (!ageStore.isAdultVerified()) {
+                _uiState.update {
+                    it.copy(ageVerified = false, ageError = "Age assurance required (18+).")
+                }
+                return@launch
+            }
             if (interest.requiresPreferencePack && !subscriptions.canUsePreferenceFilter()) {
                 _uiState.update { it.copy(paywall = PaywallReason.Preference) }
                 return@launch
@@ -285,6 +325,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     phase = CallPhase.Connecting,
                     statusMessage = "Getting your location…",
                     myGender = gender,
+                    peerUserId = null,
                     peerGender = null,
                     peerCountry = null,
                     faceRequired = faceRequired,
@@ -292,7 +333,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     camOn = true,
                     canHideVideo = subscriptions.canHideVideo(),
                     error = null,
-                    paywall = null
+                    paywall = null,
+                    captureWarning = null
                 )
             }
 
@@ -314,6 +356,11 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             }
             signaling?.disconnect()
             signaling = SignalingClient(serverUrl, signalingListener).also { client ->
+                client.setIdentity(
+                    userId = identityStore.userId,
+                    ageVerified = true,
+                    blockedIds = blockStore.blockedIds()
+                )
                 client.setProfile(gender, interest, selectedLocation)
                 client.connect()
             }
@@ -335,23 +382,47 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(paywall = null) }
     }
 
+    fun openReportDialog() {
+        _uiState.update { it.copy(showReportDialog = true) }
+    }
+
+    fun dismissReportDialog() {
+        _uiState.update { it.copy(showReportDialog = false) }
+    }
+
+    fun reportPeer(reason: ReportReason) {
+        val peerId = currentPeerUserId
+        if (peerId != null) {
+            signaling?.reportUser(peerId, reason)
+        }
+        _uiState.update { it.copy(showReportDialog = false) }
+        instantDisconnect("Reported. Thanks — our moderation team will review.")
+    }
+
+    fun blockPeer() {
+        val peerId = currentPeerUserId
+        if (peerId != null) {
+            blockStore.block(peerId)
+            signaling?.blockUser(peerId)
+        }
+        instantDisconnect("User blocked. You won’t be matched again.")
+    }
+
     fun nextPartner() {
-        if (!ensureCanDisconnect()) return
-        stopDisconnectLockTicker()
-        stopFaceMonitor()
+        stopSafetyMonitors()
         webRtc?.closePeerConnection()
         preferenceCreditConsumed = false
         hideCreditConsumed = false
+        currentPeerUserId = null
         webRtc?.setCameraEnabled(true)
         _uiState.update {
             it.copy(
                 phase = CallPhase.Searching,
                 statusMessage = "Skipping… finding someone new",
                 remoteConnected = false,
+                peerUserId = null,
                 peerGender = null,
                 peerCountry = null,
-                canDisconnect = true,
-                disconnectLockSeconds = 0,
                 camOn = true,
                 faceRequired = !subscriptions.canHideVideo(),
                 canHideVideo = subscriptions.canHideVideo()
@@ -362,23 +433,24 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun endCall() {
-        if (_uiState.value.phase == CallPhase.InCall ||
-            _uiState.value.phase == CallPhase.ConnectingPeer
-        ) {
-            if (!ensureCanDisconnect()) return
-        }
-        stopDisconnectLockTicker()
-        stopFaceMonitor()
+        instantDisconnect(null)
+    }
+
+    fun instantDisconnect(statusMessage: String? = null) {
+        stopSafetyMonitors()
+        signaling?.instantDisconnect()
         signaling?.leave()
         signaling?.disconnect()
         signaling = null
         webRtc?.closePeerConnection()
         preferenceCreditConsumed = false
         hideCreditConsumed = false
+        currentPeerUserId = null
         _uiState.update {
             CallUiState(
+                ageVerified = true,
                 phase = CallPhase.Idle,
-                statusMessage = "Meet someone new in a blink.",
+                statusMessage = statusMessage ?: "Meet someone new in a blink.",
                 micOn = it.micOn,
                 camOn = true,
                 myGender = selectedGender,
@@ -386,6 +458,18 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 canHideVideo = subscriptions.canHideVideo()
             )
         }
+    }
+
+    fun onScreenCaptureAttempt() {
+        _uiState.update {
+            it.copy(captureWarning = "Screenshot/recording blocked. Capture requires mutual consent.")
+        }
+        signaling?.safetyAlert("screen_capture", 1f)
+        instantDisconnect("Call ended — screen capture is not allowed without consent.")
+    }
+
+    fun dismissCaptureWarning() {
+        _uiState.update { it.copy(captureWarning = null) }
     }
 
     fun toggleMic() {
@@ -396,7 +480,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleCamera() {
         val currentlyOn = _uiState.value.camOn
         if (currentlyOn) {
-            // Turning camera off requires hide-video credits
             if (!hideCreditConsumed) {
                 if (!subscriptions.canHideVideo()) {
                     _uiState.update { it.copy(paywall = PaywallReason.HideVideo) }
@@ -410,12 +493,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             }
             webRtc?.setCameraEnabled(false)
             stopFaceMonitor()
+            stopNudityMonitor()
             _uiState.update {
-                it.copy(
-                    camOn = false,
-                    faceRequired = false,
-                    canHideVideo = true
-                )
+                it.copy(camOn = false, faceRequired = false, canHideVideo = true)
             }
         } else {
             webRtc?.setCameraEnabled(true)
@@ -426,6 +506,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             maybeStartFaceMonitor()
+            startSafetyMonitors()
         }
     }
 
@@ -434,10 +515,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun markInCall() {
-        if (callConnectedAtMs == 0L) {
-            callConnectedAtMs = System.currentTimeMillis()
-            startDisconnectLockTicker()
-        }
         _uiState.update {
             it.copy(
                 phase = CallPhase.InCall,
@@ -445,48 +522,50 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 remoteConnected = true
             )
         }
+        startSafetyMonitors()
     }
 
-    private fun ensureCanDisconnect(): Boolean {
-        val remaining = (MIN_CALL_MS - (System.currentTimeMillis() - callConnectedAtMs))
-            .coerceAtLeast(0L)
-        if (callConnectedAtMs > 0L && remaining > 0L) {
-            val seconds = ((remaining + 999) / 1000).toInt().coerceAtLeast(1)
-            _uiState.update {
-                it.copy(
-                    statusMessage = "Stay for ${seconds}s more before leaving",
-                    canDisconnect = false,
-                    disconnectLockSeconds = seconds
-                )
-            }
-            return false
-        }
-        return true
-    }
-
-    private fun startDisconnectLockTicker() {
-        disconnectTicker?.cancel()
-        disconnectTicker = viewModelScope.launch {
-            while (isActive) {
-                val remaining = (MIN_CALL_MS - (System.currentTimeMillis() - callConnectedAtMs))
-                    .coerceAtLeast(0L)
-                val seconds = ((remaining + 999) / 1000).toInt()
-                _uiState.update {
-                    it.copy(
-                        canDisconnect = remaining <= 0L,
-                        disconnectLockSeconds = seconds
+    private fun startSafetyMonitors() {
+        maybeStartFaceMonitor()
+        val remote = remoteSurface
+        if (remote != null && nudityMonitor == null &&
+            (_uiState.value.phase == CallPhase.InCall ||
+                _uiState.value.phase == CallPhase.ConnectingPeer)
+        ) {
+            nudityMonitor = NuditySafetyMonitor { confidence ->
+                val peerId = currentPeerUserId
+                if (peerId != null) {
+                    signaling?.reportUser(
+                        targetUserId = peerId,
+                        reason = ReportReason.Nudity,
+                        autoDetected = true,
+                        confidence = confidence
                     )
                 }
-                if (remaining <= 0L) break
-                delay(250)
-            }
+                signaling?.safetyAlert("nudity", confidence)
+                instantDisconnect("Possible nudity detected. Ended & escalated for review.")
+            }.also { it.start(remote as SurfaceView) }
+        }
+        if (harassmentMonitor == null) {
+            harassmentMonitor = HarassmentMonitor { intensity ->
+                signaling?.safetyAlert("harassment", (intensity / 100f).coerceIn(0.4f, 1f))
+                _uiState.update {
+                    it.copy(statusMessage = "Harassment signal detected — you can Report or Block")
+                }
+            }.also { it.start(0) }
         }
     }
 
-    private fun stopDisconnectLockTicker() {
-        disconnectTicker?.cancel()
-        disconnectTicker = null
-        callConnectedAtMs = 0L
+    private fun stopSafetyMonitors() {
+        stopFaceMonitor()
+        stopNudityMonitor()
+        harassmentMonitor?.stop()
+        harassmentMonitor = null
+    }
+
+    private fun stopNudityMonitor() {
+        nudityMonitor?.stop()
+        nudityMonitor = null
     }
 
     private fun maybeStartFaceMonitor() {
@@ -508,9 +587,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 state.copy(faceVisible = visible, statusMessage = message)
             }
-        }.also { monitor ->
-            monitor.start(local as SurfaceView)
-        }
+        }.also { it.start(local as SurfaceView) }
     }
 
     private fun stopFaceMonitor() {
@@ -523,7 +600,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        stopDisconnectLockTicker()
+        stopSafetyMonitors()
         faceMonitor?.release()
         faceMonitor = null
         signaling?.disconnect()
@@ -531,9 +608,5 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         signaling = null
         webRtc = null
         super.onCleared()
-    }
-
-    companion object {
-        private const val MIN_CALL_MS = 5_000L
     }
 }

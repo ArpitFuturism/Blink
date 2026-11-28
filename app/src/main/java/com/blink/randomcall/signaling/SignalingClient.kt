@@ -4,12 +4,15 @@ import android.util.Log
 import com.blink.randomcall.location.DeviceLocation
 import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
+import com.blink.randomcall.safety.ReportReason
 import io.socket.client.IO
 import io.socket.client.Socket
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URISyntaxException
 
 data class PeerProfile(
+    val userId: String?,
     val gender: UserGender?,
     val country: String?
 )
@@ -27,14 +30,24 @@ class SignalingClient(
         fun onAnswer(sdp: String)
         fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int)
         fun onPeerLeft()
-        fun onLeaveBlocked(waitMs: Long)
+        fun onBanned(reason: String)
+        fun onSafetyAction(message: String)
         fun onError(message: String)
     }
 
     private var socket: Socket? = null
+    private var userId: String? = null
+    private var ageVerified: Boolean = false
+    private var blockedIds: Set<String> = emptySet()
     private var gender: UserGender? = null
     private var interest: InterestPreference = InterestPreference.Anyone
     private var location: DeviceLocation? = null
+
+    fun setIdentity(userId: String, ageVerified: Boolean, blockedIds: Set<String>) {
+        this.userId = userId
+        this.ageVerified = ageVerified
+        this.blockedIds = blockedIds
+    }
 
     fun setProfile(
         gender: UserGender,
@@ -57,28 +70,29 @@ class SignalingClient(
             socket = IO.socket(serverUrl, options).apply {
                 on(Socket.EVENT_CONNECT) {
                     Log.d(TAG, "Connected to signaling")
+                    emit(
+                        "register",
+                        JSONObject()
+                            .put("userId", userId)
+                            .put("ageVerified", ageVerified)
+                            .put("blocked", JSONArray(blockedIds.toList()))
+                    )
                     listener.onConnected()
                 }
                 on(Socket.EVENT_DISCONNECT) {
-                    Log.d(TAG, "Disconnected from signaling")
                     listener.onDisconnected()
                 }
-                on(Socket.EVENT_CONNECT_ERROR) { args ->
-                    val msg = args.firstOrNull()?.toString() ?: "Connection failed"
-                    Log.e(TAG, "Connect error: $msg")
+                on(Socket.EVENT_CONNECT_ERROR) {
                     listener.onError("Can't reach matchmaking server. Is it running?")
                 }
-                on("waiting") {
-                    listener.onWaiting()
-                }
+                on("waiting") { listener.onWaiting() }
                 on("matched") { args ->
                     val data = args.firstOrNull() as? JSONObject ?: return@on
-                    val peerJson = data.optJSONObject("peer")
                     listener.onMatched(
                         roomId = data.getString("roomId"),
                         isOfferer = data.getBoolean("isOfferer"),
                         peerId = data.getString("peerId"),
-                        peer = peerJson?.toPeerProfile()
+                        peer = data.optJSONObject("peer")?.toPeerProfile()
                     )
                 }
                 on("offer") { args ->
@@ -97,16 +111,24 @@ class SignalingClient(
                         sdpMLineIndex = data.optInt("sdpMLineIndex", 0)
                     )
                 }
-                on("peer-left") {
-                    listener.onPeerLeft()
-                }
-                on("leave-blocked") { args ->
+                on("peer-left") { listener.onPeerLeft() }
+                on("banned") { args ->
                     val data = args.firstOrNull() as? JSONObject
-                    listener.onLeaveBlocked(data?.optLong("waitMs", 5_000L) ?: 5_000L)
+                    listener.onBanned(data?.optString("reason") ?: "Account banned")
+                }
+                on("safety-action") { args ->
+                    val data = args.firstOrNull() as? JSONObject
+                    listener.onSafetyAction(
+                        data?.optString("message") ?: "Safety action applied"
+                    )
+                }
+                on("error-message") { args ->
+                    val data = args.firstOrNull() as? JSONObject
+                    listener.onError(data?.optString("message") ?: "Server error")
                 }
                 connect()
             }
-        } catch (e: URISyntaxException) {
+        } catch (_: URISyntaxException) {
             listener.onError("Invalid server URL: $serverUrl")
         }
     }
@@ -123,6 +145,37 @@ class SignalingClient(
         socket?.emit("leave")
     }
 
+    fun instantDisconnect() {
+        socket?.emit("instant-disconnect")
+    }
+
+    fun reportUser(
+        targetUserId: String,
+        reason: ReportReason,
+        autoDetected: Boolean = false,
+        confidence: Float? = null
+    ) {
+        val payload = JSONObject()
+            .put("targetUserId", targetUserId)
+            .put("reason", reason.wireValue)
+            .put("autoDetected", autoDetected)
+        if (confidence != null) payload.put("confidence", confidence.toDouble())
+        socket?.emit("report-user", payload)
+    }
+
+    fun blockUser(targetUserId: String) {
+        socket?.emit("block-user", JSONObject().put("targetUserId", targetUserId))
+    }
+
+    fun safetyAlert(type: String, confidence: Float) {
+        socket?.emit(
+            "safety-alert",
+            JSONObject()
+                .put("type", type)
+                .put("confidence", confidence.toDouble())
+        )
+    }
+
     fun sendOffer(sdp: String) {
         socket?.emit("offer", JSONObject().put("sdp", sdp))
     }
@@ -132,11 +185,13 @@ class SignalingClient(
     }
 
     fun sendIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int) {
-        val payload = JSONObject()
-            .put("candidate", candidate)
-            .put("sdpMid", sdpMid)
-            .put("sdpMLineIndex", sdpMLineIndex)
-        socket?.emit("ice-candidate", payload)
+        socket?.emit(
+            "ice-candidate",
+            JSONObject()
+                .put("candidate", candidate)
+                .put("sdpMid", sdpMid)
+                .put("sdpMLineIndex", sdpMLineIndex)
+        )
     }
 
     fun disconnect() {
@@ -147,6 +202,8 @@ class SignalingClient(
 
     private fun profilePayload(): JSONObject {
         return JSONObject()
+            .put("userId", userId)
+            .put("ageVerified", ageVerified)
             .put("gender", gender?.wireValue)
             .put("interestedIn", interest.wireValue)
             .put("country", location?.country)
@@ -154,6 +211,7 @@ class SignalingClient(
 
     private fun JSONObject.toPeerProfile(): PeerProfile {
         return PeerProfile(
+            userId = optString("userId").ifBlank { null },
             gender = UserGender.fromWire(optString("gender").ifBlank { null }),
             country = optString("country").ifBlank { null }
         )

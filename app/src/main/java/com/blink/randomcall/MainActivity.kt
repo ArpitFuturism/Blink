@@ -1,7 +1,10 @@
 package com.blink.randomcall
 
 import android.Manifest
+import android.app.Activity
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -28,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.blink.randomcall.billing.SubscriptionPack
 import com.blink.randomcall.ui.components.PurchaseDialog
+import com.blink.randomcall.ui.components.ReportDialog
+import com.blink.randomcall.ui.screens.AgeGateScreen
 import com.blink.randomcall.ui.screens.CallScreen
 import com.blink.randomcall.ui.screens.HomeScreen
 import com.blink.randomcall.ui.theme.BlinkTheme
@@ -46,14 +51,43 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: CallViewModel by viewModels()
 
+    private val screenCaptureCallback: Activity.ScreenCaptureCallback? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Activity.ScreenCaptureCallback {
+                viewModel.onScreenCaptureAttempt()
+            }
+        } else {
+            null
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Block screenshots / screen recording of call UI without consent pathway.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
         enableEdgeToEdge()
         setContent {
             BlinkTheme {
                 BlinkApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            screenCaptureCallback?.let { registerScreenCaptureCallback(mainExecutor, it) }
+        }
+    }
+
+    override fun onStop() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            screenCaptureCallback?.let { unregisterScreenCaptureCallback(it) }
+        }
+        super.onStop()
     }
 }
 
@@ -71,6 +105,14 @@ private fun BlinkApp(viewModel: CallViewModel) {
     )
 
     when {
+        !state.ageVerified -> {
+            AgeGateScreen(
+                error = state.ageError,
+                onSubmit = { year, month, day, attested ->
+                    viewModel.submitAgeAssurance(year, month, day, attested)
+                }
+            )
+        }
         !permissions.allPermissionsGranted -> {
             PermissionGate(
                 onRequest = { permissions.launchMultiplePermissionRequest() }
@@ -95,7 +137,9 @@ private fun BlinkApp(viewModel: CallViewModel) {
                 onToggleCam = viewModel::toggleCamera,
                 onSwitchCamera = viewModel::switchCamera,
                 onNext = viewModel::nextPartner,
-                onEnd = viewModel::endCall
+                onEnd = viewModel::endCall,
+                onReport = viewModel::openReportDialog,
+                onBlock = viewModel::blockPeer
             )
         }
     }
@@ -110,6 +154,13 @@ private fun BlinkApp(viewModel: CallViewModel) {
             pack = pack,
             onConfirm = { viewModel.purchase(pack) },
             onDismiss = viewModel::dismissPaywall
+        )
+    }
+
+    if (state.showReportDialog) {
+        ReportDialog(
+            onSubmit = viewModel::reportPeer,
+            onDismiss = viewModel::dismissReportDialog
         )
     }
 }

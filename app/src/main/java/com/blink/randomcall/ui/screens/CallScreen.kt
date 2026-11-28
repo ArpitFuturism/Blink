@@ -27,8 +27,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.SkipNext
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +73,9 @@ fun CallScreen(
     onToggleCam: () -> Unit,
     onSwitchCamera: () -> Unit,
     onNext: () -> Unit,
-    onEnd: () -> Unit
+    onEnd: () -> Unit,
+    onReport: () -> Unit,
+    onBlock: () -> Unit
 ) {
     var localReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
     var remoteReady by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
@@ -129,6 +134,37 @@ fun CallScreen(
             )
         }
 
+        if (state.phase == CallPhase.InCall || state.phase == CallPhase.ConnectingPeer) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(
+                    onClick = onReport,
+                    modifier = Modifier
+                        .background(Glass, RoundedCornerShape(20.dp))
+                        .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+                ) {
+                    Icon(Icons.Default.Flag, contentDescription = null, tint = Ember, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Report", color = Fog, style = BlinkTypography.bodyMedium)
+                }
+                TextButton(
+                    onClick = onBlock,
+                    modifier = Modifier
+                        .background(Glass, RoundedCornerShape(20.dp))
+                        .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+                ) {
+                    Icon(Icons.Default.Block, contentDescription = null, tint = Ember, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Block", color = Fog, style = BlinkTypography.bodyMedium)
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -166,14 +202,6 @@ fun CallScreen(
                         text = "Face not detected — keep your face on camera",
                         style = BlinkTypography.bodyMedium,
                         color = Ember
-                    )
-                }
-                if (!state.canDisconnect && state.disconnectLockSeconds > 0) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Leave unlocked in ${state.disconnectLockSeconds}s",
-                        style = BlinkTypography.bodyMedium,
-                        color = Signal
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
@@ -232,28 +260,22 @@ fun CallScreen(
                 )
                 ControlButton(
                     onClick = onNext,
-                    enabled = state.canDisconnect,
-                    container = Signal.copy(alpha = if (state.canDisconnect) 0.2f else 0.08f),
+                    container = Signal.copy(alpha = 0.2f),
                     content = {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
                             contentDescription = "Next person",
-                            tint = if (state.canDisconnect) Signal else Mist
+                            tint = Signal
                         )
                     }
                 )
                 ControlButton(
                     onClick = onEnd,
-                    enabled = state.canDisconnect ||
-                        state.phase == CallPhase.Searching ||
-                        state.phase == CallPhase.Connecting ||
-                        state.phase == CallPhase.Error ||
-                        state.phase == CallPhase.PeerLeft,
-                    container = if (state.canDisconnect || state.phase != CallPhase.InCall) Ember else Ember.copy(alpha = 0.35f),
+                    container = Ember,
                     content = {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "End call",
+                            contentDescription = "End call instantly",
                             tint = Fog
                         )
                     }

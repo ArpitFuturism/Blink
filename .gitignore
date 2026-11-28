@@ -13,3 +13,4 @@
 *.aab
 signaling-server/node_modules
 signaling-server/package-lock.json
+signaling-server/moderation-data.json
