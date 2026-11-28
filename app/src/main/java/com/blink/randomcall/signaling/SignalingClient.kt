@@ -2,6 +2,7 @@ package com.blink.randomcall.signaling
 
 import android.util.Log
 import com.blink.randomcall.location.DeviceLocation
+import com.blink.randomcall.model.InterestPreference
 import com.blink.randomcall.model.UserGender
 import io.socket.client.IO
 import io.socket.client.Socket
@@ -10,8 +11,7 @@ import java.net.URISyntaxException
 
 data class PeerProfile(
     val gender: UserGender?,
-    val latitude: Double?,
-    val longitude: Double?
+    val country: String?
 )
 
 class SignalingClient(
@@ -27,15 +27,22 @@ class SignalingClient(
         fun onAnswer(sdp: String)
         fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int)
         fun onPeerLeft()
+        fun onLeaveBlocked(waitMs: Long)
         fun onError(message: String)
     }
 
     private var socket: Socket? = null
     private var gender: UserGender? = null
+    private var interest: InterestPreference = InterestPreference.Anyone
     private var location: DeviceLocation? = null
 
-    fun setProfile(gender: UserGender, location: DeviceLocation?) {
+    fun setProfile(
+        gender: UserGender,
+        interest: InterestPreference,
+        location: DeviceLocation?
+    ) {
         this.gender = gender
+        this.interest = interest
         this.location = location
     }
 
@@ -93,6 +100,10 @@ class SignalingClient(
                 on("peer-left") {
                     listener.onPeerLeft()
                 }
+                on("leave-blocked") { args ->
+                    val data = args.firstOrNull() as? JSONObject
+                    listener.onLeaveBlocked(data?.optLong("waitMs", 5_000L) ?: 5_000L)
+                }
                 connect()
             }
         } catch (e: URISyntaxException) {
@@ -135,26 +146,16 @@ class SignalingClient(
     }
 
     private fun profilePayload(): JSONObject {
-        val payload = JSONObject()
+        return JSONObject()
             .put("gender", gender?.wireValue)
-        val loc = location
-        if (loc != null) {
-            payload.put(
-                "location",
-                JSONObject()
-                    .put("lat", loc.latitude)
-                    .put("lng", loc.longitude)
-            )
-        }
-        return payload
+            .put("interestedIn", interest.wireValue)
+            .put("country", location?.country)
     }
 
     private fun JSONObject.toPeerProfile(): PeerProfile {
-        val location = optJSONObject("location")
         return PeerProfile(
             gender = UserGender.fromWire(optString("gender").ifBlank { null }),
-            latitude = if (location == null || location.isNull("lat")) null else location.getDouble("lat"),
-            longitude = if (location == null || location.isNull("lng")) null else location.getDouble("lng")
+            country = optString("country").ifBlank { null }
         )
     }
 

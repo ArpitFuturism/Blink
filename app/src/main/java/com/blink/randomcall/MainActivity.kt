@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.blink.randomcall.billing.SubscriptionPack
+import com.blink.randomcall.ui.components.PurchaseDialog
 import com.blink.randomcall.ui.screens.CallScreen
 import com.blink.randomcall.ui.screens.HomeScreen
 import com.blink.randomcall.ui.theme.BlinkTheme
@@ -36,6 +38,7 @@ import com.blink.randomcall.ui.theme.Mist
 import com.blink.randomcall.ui.theme.Signal
 import com.blink.randomcall.viewmodel.CallPhase
 import com.blink.randomcall.viewmodel.CallViewModel
+import com.blink.randomcall.viewmodel.PaywallReason
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 
@@ -74,7 +77,13 @@ private fun BlinkApp(viewModel: CallViewModel) {
             )
         }
         state.phase == CallPhase.Idle -> {
-            HomeScreen(onStart = { gender -> viewModel.startMatching(gender) })
+            HomeScreen(
+                balances = state.balances,
+                onPurchase = viewModel::purchase,
+                onStart = { gender, interest ->
+                    viewModel.startMatching(gender, interest)
+                }
+            )
         }
         else -> {
             CallScreen(
@@ -89,6 +98,19 @@ private fun BlinkApp(viewModel: CallViewModel) {
                 onEnd = viewModel::endCall
             )
         }
+    }
+
+    val pack = when (state.paywall) {
+        PaywallReason.Preference -> SubscriptionPack.Preference
+        PaywallReason.HideVideo -> SubscriptionPack.HideVideo
+        null -> null
+    }
+    if (pack != null) {
+        PurchaseDialog(
+            pack = pack,
+            onConfirm = { viewModel.purchase(pack) },
+            onDismiss = viewModel::dismissPaywall
+        )
     }
 }
 

@@ -150,12 +150,28 @@ fun CallScreen(
                 )
                 val peerBits = buildList {
                     state.peerGender?.label?.let { add(it) }
-                    state.peerLocationLabel?.let { add(it) }
+                    state.peerCountry?.let { add(it) }
                 }
                 if (peerBits.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = peerBits.joinToString(" · "),
+                        style = BlinkTypography.bodyMedium,
+                        color = Signal
+                    )
+                }
+                if (state.faceRequired && !state.faceVisible && state.camOn) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Face not detected — keep your face on camera",
+                        style = BlinkTypography.bodyMedium,
+                        color = Ember
+                    )
+                }
+                if (!state.canDisconnect && state.disconnectLockSeconds > 0) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Leave unlocked in ${state.disconnectLockSeconds}s",
                         style = BlinkTypography.bodyMedium,
                         color = Signal
                     )
@@ -190,12 +206,16 @@ fun CallScreen(
                 )
                 ControlButton(
                     onClick = onToggleCam,
-                    container = Glass,
+                    container = if (state.camOn && !state.canHideVideo) {
+                        Glass.copy(alpha = 0.45f)
+                    } else {
+                        Glass
+                    },
                     content = {
                         Icon(
                             imageVector = if (state.camOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
                             contentDescription = "Camera",
-                            tint = Fog
+                            tint = if (state.camOn && !state.canHideVideo) Mist else Fog
                         )
                     }
                 )
@@ -212,18 +232,24 @@ fun CallScreen(
                 )
                 ControlButton(
                     onClick = onNext,
-                    container = Signal.copy(alpha = 0.2f),
+                    enabled = state.canDisconnect,
+                    container = Signal.copy(alpha = if (state.canDisconnect) 0.2f else 0.08f),
                     content = {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
                             contentDescription = "Next person",
-                            tint = Signal
+                            tint = if (state.canDisconnect) Signal else Mist
                         )
                     }
                 )
                 ControlButton(
                     onClick = onEnd,
-                    container = Ember,
+                    enabled = state.canDisconnect ||
+                        state.phase == CallPhase.Searching ||
+                        state.phase == CallPhase.Connecting ||
+                        state.phase == CallPhase.Error ||
+                        state.phase == CallPhase.PeerLeft,
+                    container = if (state.canDisconnect || state.phase != CallPhase.InCall) Ember else Ember.copy(alpha = 0.35f),
                     content = {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -310,10 +336,12 @@ private fun SearchingOverlay(message: String) {
 private fun ControlButton(
     onClick: () -> Unit,
     container: Color,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
+    enabled: Boolean = true
 ) {
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .size(56.dp)
             .clip(CircleShape)

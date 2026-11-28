@@ -206,10 +206,16 @@ class WebRtcClient(
     }
 
     fun toggleCamera(): Boolean {
-        camEnabled = !camEnabled
-        localVideoTrack?.setEnabled(camEnabled)
+        return setCameraEnabled(!camEnabled)
+    }
+
+    fun setCameraEnabled(enabled: Boolean): Boolean {
+        camEnabled = enabled
+        localVideoTrack?.setEnabled(enabled)
         return camEnabled
     }
+
+    fun isCameraEnabled(): Boolean = camEnabled
 
     fun switchCamera() {
         videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
